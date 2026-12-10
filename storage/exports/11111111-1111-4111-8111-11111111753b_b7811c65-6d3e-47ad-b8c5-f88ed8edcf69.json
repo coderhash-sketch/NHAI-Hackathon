@@ -1,0 +1,715 @@
+{
+  "generated_at": "2026-12-10T16:53:48.495Z",
+  "disclaimer": "Machine-generated potential discrepancies require reviewing officer verification. This report is decision support, not automated engineering certification.",
+  "project": {
+    "id": "11111111-1111-4111-8111-11111111753b",
+    "name": "NH-753B DPR Review",
+    "project_code": "NH-753B",
+    "highway_name": "GJ/MH Border – Sagbara – Dediapada – Netrang",
+    "start_chainage_m": 116670,
+    "end_chainage_m": 172900
+  },
+  "processing_run": {
+    "id": "afccecbd-1dc9-4901-a893-226585bb9606",
+    "project_id": "11111111-1111-4111-8111-11111111753b",
+    "status": "completed",
+    "rule_pack_version": "1.0.0",
+    "rule_pack_hash": "38f41c623db2c062429605f4a49753a83cecad85c21c21131f3b95763cd73fb6",
+    "started_at": "2026-12-10T16:31:41.185Z",
+    "completed_at": "2026-12-10T16:31:41.257Z",
+    "summary": {
+      "stages": {
+        "inventory": "completed",
+        "parse": "completed",
+        "normalise": "completed",
+        "resolve": "completed",
+        "validate": "completed",
+        "rank": "completed"
+      },
+      "counts": {
+        "documents": 4,
+        "facts": 116,
+        "entities": 25,
+        "entity_links": 18,
+        "ambiguous_entities": 0,
+        "findings": 6,
+        "needs_human": 1,
+        "rule_outcomes": {
+          "consistent": 4,
+          "potential_discrepancy": 5,
+          "not_applicable": 0,
+          "insufficient_evidence": 0,
+          "manual_verification_required": 1
+        }
+      },
+      "duration_ms": 75
+    },
+    "error_summary": null
+  },
+  "summary": {
+    "severity_counts": {
+      "critical": 1,
+      "major": 5,
+      "minor": 0,
+      "advisory": 0
+    },
+    "status_counts": {
+      "pending_review": 6,
+      "accepted": 0,
+      "rejected": 0,
+      "needs_correction": 0,
+      "commented": 0
+    }
+  },
+  "findings": [
+    {
+      "id": "4a078e4f-4f55-4d3c-97c2-d7f8f17238ed",
+      "project_id": "11111111-1111-4111-8111-11111111753b",
+      "run_id": "afccecbd-1dc9-4901-a893-226585bb9606",
+      "rule_id": "R-C01",
+      "rule_version": 1,
+      "title": "BOQ item 2.01 Abstract total (₹12950000.00) differs from Measurement sum (₹12718750.00)",
+      "description": "For item 2.01 (Service Road Flexible Pavement), the Abstract amount (Abstract!F3) differs from the Measurement sheet sum by ₹231250.00.",
+      "outcome": "potential_discrepancy",
+      "severity": "critical",
+      "chainage_start_m": null,
+      "chainage_end_m": null,
+      "compared_values": {
+        "source_a": {
+          "sheet": "Abstract",
+          "cell": "F3",
+          "item_code": "2.01",
+          "abstract_amount_inr": 12950000
+        },
+        "source_b": {
+          "sheet": "Measurement",
+          "cells": [
+            "F3"
+          ],
+          "measurement_sum_inr": 12718750
+        },
+        "delta": {
+          "difference_inr": 231250
+        },
+        "min_confidence": 0.98,
+        "severity_capped_by_confidence": false
+      },
+      "evidence_location_ids": [
+        "f3357605-902b-4a72-a45c-aa066844d30c",
+        "e87438ec-566e-49b8-9be5-ba5c45a02293"
+      ],
+      "evidence_locations": [
+        {
+          "id": "f3357605-902b-4a72-a45c-aa066844d30c",
+          "document_id": "359cd87b-c716-4444-a555-8354668660e3",
+          "page_number": null,
+          "sheet_name": "Abstract",
+          "cell_address": "F3",
+          "bbox_x0": null,
+          "bbox_y0": null,
+          "bbox_x1": null,
+          "bbox_y1": null,
+          "locator_text": "Abstract!F3",
+          "created_at": "2026-12-10T16:31:41.239Z",
+          "document_filename": "NH753B_Cost_Estimate_Synthetic.xlsx",
+          "document_type": "workbook",
+          "mime_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        },
+        {
+          "id": "e87438ec-566e-49b8-9be5-ba5c45a02293",
+          "document_id": "359cd87b-c716-4444-a555-8354668660e3",
+          "page_number": null,
+          "sheet_name": "Measurement",
+          "cell_address": "F3",
+          "bbox_x0": null,
+          "bbox_y0": null,
+          "bbox_x1": null,
+          "bbox_y1": null,
+          "locator_text": "Measurement!F3",
+          "created_at": "2026-12-10T16:31:41.239Z",
+          "document_filename": "NH753B_Cost_Estimate_Synthetic.xlsx",
+          "document_type": "workbook",
+          "mime_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        }
+      ],
+      "cost_low": 219687.5,
+      "cost_high": 242812.5,
+      "cost_method": "Derived directly from linked workbook amount variance of INR 231250.00 (±5% indicative sensitivity band).",
+      "cost_at_risk": {
+        "low": 219687.5,
+        "high": 242812.5,
+        "method": "Derived directly from linked workbook amount variance of INR 231250.00 (±5% indicative sensitivity band)."
+      },
+      "cascade_entity_ids": [
+        "5ab7f33d-f94b-49dd-9cc6-3a5f4571cb00",
+        "cf3446f8-9dd3-4f82-a287-8848733614fc",
+        "ff766c0e-1578-4a8a-8a68-fb5e2f036fb5"
+      ],
+      "suggested_action": "Verify the Abstract quantity/amount transfer against the supporting Measurement sheet entries.",
+      "status": "pending_review",
+      "created_at": "2026-12-10T16:31:41.257Z",
+      "updated_at": "2026-12-10T16:31:41.257Z"
+    },
+    {
+      "id": "2e521536-253b-48ae-8ae4-7b9decbe5ee2",
+      "project_id": "11111111-1111-4111-8111-11111111753b",
+      "run_id": "afccecbd-1dc9-4901-a893-226585bb9606",
+      "rule_id": "R-A02",
+      "rule_version": 1,
+      "title": "TCS mainline chainage overlap of 7330 m detected between 124+000 and 116+670",
+      "description": "Consecutive mainline TCS rows do not abut cleanly: preceding row ends at 124+000 while following row starts at 116+670 (overlap of 7330 m).",
+      "outcome": "potential_discrepancy",
+      "severity": "major",
+      "chainage_start_m": 116670,
+      "chainage_end_m": 124000,
+      "compared_values": {
+        "source_a": {
+          "tcs_number": "TCS-1",
+          "from_chainage": "116+670",
+          "to_chainage": "124+000"
+        },
+        "source_b": {
+          "tcs_number": null,
+          "from_chainage": "116+670",
+          "to_chainage": "172+900"
+        },
+        "delta": {
+          "discontinuity_m": -7330,
+          "type": "overlap"
+        },
+        "min_confidence": 0.88,
+        "severity_capped_by_confidence": false
+      },
+      "evidence_location_ids": [
+        "923b97b7-b4b2-46ce-b34e-78496c956efa",
+        "fb3e0ac7-2074-4bef-9aa9-6f839d413769"
+      ],
+      "evidence_locations": [
+        {
+          "id": "923b97b7-b4b2-46ce-b34e-78496c956efa",
+          "document_id": "0b28fdef-9171-4df2-b6d2-c06ce5d4821a",
+          "page_number": 1,
+          "sheet_name": null,
+          "cell_address": null,
+          "bbox_x0": 38,
+          "bbox_y0": 63.28,
+          "bbox_x1": 270.01,
+          "bbox_y1": 72.78,
+          "locator_text": "Page 1, Row 2: 116+670 124+000 7330 m TCS-1 Mainline Width 7.0 m",
+          "created_at": "2026-12-10T16:31:41.199Z",
+          "document_filename": "NH753B_TCS_Schedule_Synthetic.pdf",
+          "document_type": "tcs_schedule",
+          "mime_type": "application/pdf"
+        },
+        {
+          "id": "fb3e0ac7-2074-4bef-9aa9-6f839d413769",
+          "document_id": "0b28fdef-9171-4df2-b6d2-c06ce5d4821a",
+          "page_number": 1,
+          "sheet_name": null,
+          "cell_address": null,
+          "bbox_x0": 38,
+          "bbox_y0": 49.3,
+          "bbox_x1": 264.52,
+          "bbox_y1": 58.8,
+          "locator_text": "Page 1, Row 1: Project Span: Ch. 116+670 to Ch. 172+900 (56230 m)",
+          "created_at": "2026-12-10T16:31:41.199Z",
+          "document_filename": "NH753B_TCS_Schedule_Synthetic.pdf",
+          "document_type": "tcs_schedule",
+          "mime_type": "application/pdf"
+        }
+      ],
+      "cost_low": 58725000,
+      "cost_high": 71775000,
+      "cost_method": "Linked BOQ item 1.01 (Abstract!F2, INR 65250000.00 across 7330 m -> INR 8901.77/m) × 7330 m length delta (±10% indicative band).",
+      "cost_at_risk": {
+        "low": 58725000,
+        "high": 71775000,
+        "method": "Linked BOQ item 1.01 (Abstract!F2, INR 65250000.00 across 7330 m -> INR 8901.77/m) × 7330 m length delta (±10% indicative band)."
+      },
+      "cascade_entity_ids": [
+        "e9944596-ec9f-4576-b79b-538b62e75450",
+        "a453204b-91f2-464a-b0c9-42bdd7965975",
+        "36d7ef50-8845-4835-aa47-6c1636f65a1f",
+        "69cf08f8-50ba-41ad-85f2-03038be363f1",
+        "c287a5ee-e25b-4766-9463-160156063825",
+        "6e719571-dd87-4da2-ad9e-e23c9296e1dd",
+        "a9704643-133f-4f5a-a4bd-d9ee49573bfc"
+      ],
+      "suggested_action": "Verify whether an intermediate TCS segment was omitted, duplicated, or mis-indexed between these consecutive rows.",
+      "status": "pending_review",
+      "created_at": "2026-12-10T16:31:41.257Z",
+      "updated_at": "2026-12-10T16:31:41.257Z"
+    },
+    {
+      "id": "5d925429-0ae8-42d9-a358-b7f7ccc7ed14",
+      "project_id": "11111111-1111-4111-8111-11111111753b",
+      "run_id": "afccecbd-1dc9-4901-a893-226585bb9606",
+      "rule_id": "R-B02",
+      "rule_version": 1,
+      "title": "Slip-road chainage and TCS reference differ (148+250–149+560)",
+      "description": "The extracted slip-road records differ between Schedule B and the TCS Schedule; officer verification is required.",
+      "outcome": "potential_discrepancy",
+      "severity": "major",
+      "chainage_start_m": 148250,
+      "chainage_end_m": 149560,
+      "compared_values": {
+        "source_a": {
+          "document": "NH753B_Schedule_B_Synthetic.pdf",
+          "from_chainage_m": 148250,
+          "to_chainage_m": 149560,
+          "stated_length_m": 1060,
+          "tcs_number": "TCS-13"
+        },
+        "source_b": {
+          "document": "NH753B_TCS_Schedule_Synthetic.pdf",
+          "from_chainage_m": 148500,
+          "to_chainage_m": 149560,
+          "length_m": 1060,
+          "tcs_number": "TCS-13A"
+        },
+        "delta": {
+          "start_diff_m": 250,
+          "end_diff_m": 0,
+          "length_diff_m": 0,
+          "tcs_reference_differs": true
+        },
+        "min_confidence": 0.867,
+        "severity_capped_by_confidence": false
+      },
+      "evidence_location_ids": [
+        "d593dc1f-3461-4587-8bb1-82aa4c5a7b8a",
+        "f53e1baf-bf1b-4795-9138-14ad9ce68101"
+      ],
+      "evidence_locations": [
+        {
+          "id": "d593dc1f-3461-4587-8bb1-82aa4c5a7b8a",
+          "document_id": "cb15ac29-3539-4089-ad4e-861bdd0ce1bc",
+          "page_number": 1,
+          "sheet_name": null,
+          "cell_address": null,
+          "bbox_x0": 38,
+          "bbox_y0": 105.23,
+          "bbox_x1": 228.16,
+          "bbox_y1": 114.73,
+          "locator_text": "Page 1, Row 3: 148+250 149+560 Slip Road 1060 m TCS-13",
+          "created_at": "2026-12-10T16:31:41.210Z",
+          "document_filename": "NH753B_Schedule_B_Synthetic.pdf",
+          "document_type": "schedule_b",
+          "mime_type": "application/pdf"
+        },
+        {
+          "id": "f53e1baf-bf1b-4795-9138-14ad9ce68101",
+          "document_id": "0b28fdef-9171-4df2-b6d2-c06ce5d4821a",
+          "page_number": 1,
+          "sheet_name": null,
+          "cell_address": null,
+          "bbox_x0": 38,
+          "bbox_y0": 175.14,
+          "bbox_x1": 287.44,
+          "bbox_y1": 184.64,
+          "locator_text": "Page 1, Row 10: 148+500 149+560 1060 m TCS-13A Slip Road Width 7.5 m",
+          "created_at": "2026-12-10T16:31:41.199Z",
+          "document_filename": "NH753B_TCS_Schedule_Synthetic.pdf",
+          "document_type": "tcs_schedule",
+          "mime_type": "application/pdf"
+        }
+      ],
+      "cost_low": 3543750,
+      "cost_high": 4331250,
+      "cost_method": "Linked BOQ item 3.01 (Abstract!F4, INR 16695000.00 across 1060 m -> INR 15750.00/m) × 250 m length delta (±10% indicative band).",
+      "cost_at_risk": {
+        "low": 3543750,
+        "high": 4331250,
+        "method": "Linked BOQ item 3.01 (Abstract!F4, INR 16695000.00 across 1060 m -> INR 15750.00/m) × 250 m length delta (±10% indicative band)."
+      },
+      "cascade_entity_ids": [
+        "a453204b-91f2-464a-b0c9-42bdd7965975",
+        "a9704643-133f-4f5a-a4bd-d9ee49573bfc",
+        "88666cc2-a983-4b62-a598-3225386a1771",
+        "36d7ef50-8845-4835-aa47-6c1636f65a1f",
+        "69cf08f8-50ba-41ad-85f2-03038be363f1"
+      ],
+      "suggested_action": "Verify the applicable chainage bounds and TCS section reference against the approved Schedule B and TCS drawings.",
+      "status": "pending_review",
+      "created_at": "2026-12-10T16:31:41.257Z",
+      "updated_at": "2026-12-10T16:31:41.257Z"
+    },
+    {
+      "id": "a5dcb347-76f0-4eee-80b5-e9f20a857813",
+      "project_id": "11111111-1111-4111-8111-11111111753b",
+      "run_id": "afccecbd-1dc9-4901-a893-226585bb9606",
+      "rule_id": "R-B03",
+      "rule_version": 1,
+      "title": "Schedule B service road row sum (1250 m) differs from stated table total (1320 m)",
+      "description": "The sum of individual service road rows in Schedule B (1250 m across 1 rows) differs from the stated summary total (1320 m) by 70 m.",
+      "outcome": "potential_discrepancy",
+      "severity": "major",
+      "chainage_start_m": null,
+      "chainage_end_m": null,
+      "compared_values": {
+        "source_a": {
+          "row_count": 1,
+          "computed_row_sum_m": 1250
+        },
+        "source_b": {
+          "stated_table_total_m": 1320,
+          "raw_text": "1320 m"
+        },
+        "delta": {
+          "difference_m": 70
+        },
+        "min_confidence": 0.95,
+        "severity_capped_by_confidence": false
+      },
+      "evidence_location_ids": [
+        "53c94ee1-603c-4317-8a0b-81787a66bfb7",
+        "701761aa-a1c1-4396-aca1-99ae66cb64b1"
+      ],
+      "evidence_locations": [
+        {
+          "id": "53c94ee1-603c-4317-8a0b-81787a66bfb7",
+          "document_id": "cb15ac29-3539-4089-ad4e-861bdd0ce1bc",
+          "page_number": 1,
+          "sheet_name": null,
+          "cell_address": null,
+          "bbox_x0": 38,
+          "bbox_y0": 77.27,
+          "bbox_x1": 192.13,
+          "bbox_y1": 86.77,
+          "locator_text": "Page 1, Summary Total: Total Service Road Length = 1320 m",
+          "created_at": "2026-12-10T16:31:41.210Z",
+          "document_filename": "NH753B_Schedule_B_Synthetic.pdf",
+          "document_type": "schedule_b",
+          "mime_type": "application/pdf"
+        },
+        {
+          "id": "701761aa-a1c1-4396-aca1-99ae66cb64b1",
+          "document_id": "cb15ac29-3539-4089-ad4e-861bdd0ce1bc",
+          "page_number": 1,
+          "sheet_name": null,
+          "cell_address": null,
+          "bbox_x0": 38,
+          "bbox_y0": 63.28,
+          "bbox_x1": 369.38,
+          "bbox_y1": 72.78,
+          "locator_text": "Page 1, Row 1: 126+100 127+350 Service Road LHS 625 m RHS 625 m Total 1250 m TCS-8A",
+          "created_at": "2026-12-10T16:31:41.210Z",
+          "document_filename": "NH753B_Schedule_B_Synthetic.pdf",
+          "document_type": "schedule_b",
+          "mime_type": "application/pdf"
+        }
+      ],
+      "cost_low": 652680,
+      "cost_high": 797720,
+      "cost_method": "Linked BOQ item 2.01 (Abstract!F3, INR 12950000.00 across 1250 m -> INR 10360.00/m) × 70 m length delta (±10% indicative band).",
+      "cost_at_risk": {
+        "low": 652680,
+        "high": 797720,
+        "method": "Linked BOQ item 2.01 (Abstract!F3, INR 12950000.00 across 1250 m -> INR 10360.00/m) × 70 m length delta (±10% indicative band)."
+      },
+      "cascade_entity_ids": [
+        "5ab7f33d-f94b-49dd-9cc6-3a5f4571cb00",
+        "373cdb2a-c912-4584-92a0-7f0bb6768ea4",
+        "ff766c0e-1578-4a8a-8a68-fb5e2f036fb5"
+      ],
+      "suggested_action": "Reconcile the Schedule B itemised rows with the summary table total.",
+      "status": "pending_review",
+      "created_at": "2026-12-10T16:31:41.257Z",
+      "updated_at": "2026-12-10T16:31:41.257Z"
+    },
+    {
+      "id": "15966a59-6eeb-43c0-9c35-4284e3e562d2",
+      "project_id": "11111111-1111-4111-8111-11111111753b",
+      "run_id": "afccecbd-1dc9-4901-a893-226585bb9606",
+      "rule_id": "R-C02",
+      "rule_version": 1,
+      "title": "BOQ item 2.01 quantity × rate (₹12718750.00) differs from amount (₹12950000.00)",
+      "description": "In Abstract!F3 (Service Road Flexible Pavement), 6875 × 1850 equals ₹12718750.00, whereas the stated amount is ₹12950000.00.",
+      "outcome": "potential_discrepancy",
+      "severity": "major",
+      "chainage_start_m": null,
+      "chainage_end_m": null,
+      "compared_values": {
+        "source_a": {
+          "sheet": "Abstract",
+          "qty_cell": "D3",
+          "rate_cell": "E3",
+          "quantity": 6875,
+          "rate_inr": 1850,
+          "computed_amount_inr": 12718750
+        },
+        "source_b": {
+          "sheet": "Abstract",
+          "amount_cell": "F3",
+          "stated_amount_inr": 12950000
+        },
+        "delta": {
+          "difference_inr": 231250
+        },
+        "min_confidence": 0.98,
+        "severity_capped_by_confidence": false
+      },
+      "evidence_location_ids": [
+        "f3357605-902b-4a72-a45c-aa066844d30c",
+        "901f7899-4783-48e9-9cca-a398a3d97c48",
+        "4f193591-1461-4035-aed3-1b9d3967a05b"
+      ],
+      "evidence_locations": [
+        {
+          "id": "f3357605-902b-4a72-a45c-aa066844d30c",
+          "document_id": "359cd87b-c716-4444-a555-8354668660e3",
+          "page_number": null,
+          "sheet_name": "Abstract",
+          "cell_address": "F3",
+          "bbox_x0": null,
+          "bbox_y0": null,
+          "bbox_x1": null,
+          "bbox_y1": null,
+          "locator_text": "Abstract!F3",
+          "created_at": "2026-12-10T16:31:41.239Z",
+          "document_filename": "NH753B_Cost_Estimate_Synthetic.xlsx",
+          "document_type": "workbook",
+          "mime_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        },
+        {
+          "id": "901f7899-4783-48e9-9cca-a398a3d97c48",
+          "document_id": "359cd87b-c716-4444-a555-8354668660e3",
+          "page_number": null,
+          "sheet_name": "Abstract",
+          "cell_address": "D3",
+          "bbox_x0": null,
+          "bbox_y0": null,
+          "bbox_x1": null,
+          "bbox_y1": null,
+          "locator_text": "Abstract!D3",
+          "created_at": "2026-12-10T16:31:41.239Z",
+          "document_filename": "NH753B_Cost_Estimate_Synthetic.xlsx",
+          "document_type": "workbook",
+          "mime_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        },
+        {
+          "id": "4f193591-1461-4035-aed3-1b9d3967a05b",
+          "document_id": "359cd87b-c716-4444-a555-8354668660e3",
+          "page_number": null,
+          "sheet_name": "Abstract",
+          "cell_address": "E3",
+          "bbox_x0": null,
+          "bbox_y0": null,
+          "bbox_x1": null,
+          "bbox_y1": null,
+          "locator_text": "Abstract!E3",
+          "created_at": "2026-12-10T16:31:41.239Z",
+          "document_filename": "NH753B_Cost_Estimate_Synthetic.xlsx",
+          "document_type": "workbook",
+          "mime_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        }
+      ],
+      "cost_low": 219687.5,
+      "cost_high": 242812.5,
+      "cost_method": "Derived directly from linked workbook amount variance of INR 231250.00 (±5% indicative sensitivity band).",
+      "cost_at_risk": {
+        "low": 219687.5,
+        "high": 242812.5,
+        "method": "Derived directly from linked workbook amount variance of INR 231250.00 (±5% indicative sensitivity band)."
+      },
+      "cascade_entity_ids": [
+        "5ab7f33d-f94b-49dd-9cc6-3a5f4571cb00",
+        "cf3446f8-9dd3-4f82-a287-8848733614fc",
+        "ff766c0e-1578-4a8a-8a68-fb5e2f036fb5"
+      ],
+      "suggested_action": "Verify the cell formula and rounded rate/quantity values in the cost workbook.",
+      "status": "pending_review",
+      "created_at": "2026-12-10T16:31:41.257Z",
+      "updated_at": "2026-12-10T16:31:41.257Z"
+    },
+    {
+      "id": "99c619db-e22e-4e5e-a30d-7ec51baac42a",
+      "project_id": "11111111-1111-4111-8111-11111111753b",
+      "run_id": "afccecbd-1dc9-4901-a893-226585bb9606",
+      "rule_id": "R-A02",
+      "rule_version": 1,
+      "title": "TCS mainline chainage overlap of 48900 m detected between 172+900 and 124+000",
+      "description": "Consecutive mainline TCS rows do not abut cleanly: preceding row ends at 172+900 while following row starts at 124+000 (overlap of 48900 m).",
+      "outcome": "potential_discrepancy",
+      "severity": "major",
+      "chainage_start_m": 124000,
+      "chainage_end_m": 172900,
+      "compared_values": {
+        "source_a": {
+          "tcs_number": null,
+          "from_chainage": "116+670",
+          "to_chainage": "172+900"
+        },
+        "source_b": {
+          "tcs_number": "TCS-2",
+          "from_chainage": "124+000",
+          "to_chainage": "132+500"
+        },
+        "delta": {
+          "discontinuity_m": -48900,
+          "type": "overlap"
+        },
+        "min_confidence": 0.88,
+        "severity_capped_by_confidence": false
+      },
+      "evidence_location_ids": [
+        "fb3e0ac7-2074-4bef-9aa9-6f839d413769",
+        "f2048f28-8937-460e-9cc4-47dcbc9d1319"
+      ],
+      "evidence_locations": [
+        {
+          "id": "fb3e0ac7-2074-4bef-9aa9-6f839d413769",
+          "document_id": "0b28fdef-9171-4df2-b6d2-c06ce5d4821a",
+          "page_number": 1,
+          "sheet_name": null,
+          "cell_address": null,
+          "bbox_x0": 38,
+          "bbox_y0": 49.3,
+          "bbox_x1": 264.52,
+          "bbox_y1": 58.8,
+          "locator_text": "Page 1, Row 1: Project Span: Ch. 116+670 to Ch. 172+900 (56230 m)",
+          "created_at": "2026-12-10T16:31:41.199Z",
+          "document_filename": "NH753B_TCS_Schedule_Synthetic.pdf",
+          "document_type": "tcs_schedule",
+          "mime_type": "application/pdf"
+        },
+        {
+          "id": "f2048f28-8937-460e-9cc4-47dcbc9d1319",
+          "document_id": "0b28fdef-9171-4df2-b6d2-c06ce5d4821a",
+          "page_number": 1,
+          "sheet_name": null,
+          "cell_address": null,
+          "bbox_x0": 38,
+          "bbox_y0": 77.27,
+          "bbox_x1": 275.29,
+          "bbox_y1": 86.77,
+          "locator_text": "Page 1, Row 3: 124+000 132+500 8500 m TCS-2 Mainline Width 10.0 m",
+          "created_at": "2026-12-10T16:31:41.199Z",
+          "document_filename": "NH753B_TCS_Schedule_Synthetic.pdf",
+          "document_type": "tcs_schedule",
+          "mime_type": "application/pdf"
+        }
+      ],
+      "cost_low": null,
+      "cost_high": null,
+      "cost_method": null,
+      "cost_at_risk": null,
+      "cascade_entity_ids": [],
+      "suggested_action": "Verify whether an intermediate TCS segment was omitted, duplicated, or mis-indexed between these consecutive rows.",
+      "status": "pending_review",
+      "created_at": "2026-12-10T16:31:41.257Z",
+      "updated_at": "2026-12-10T16:31:41.257Z"
+    }
+  ],
+  "needs_human": {
+    "run_id": "afccecbd-1dc9-4901-a893-226585bb9606",
+    "rule_items": [
+      {
+        "id": "b7376a95-428a-4111-9ad4-213d244febc4",
+        "item_type": "rule_abstention",
+        "rule_id": "R-B04",
+        "title": "Carriageway width plausibility against stated section type",
+        "outcome": "manual_verification_required",
+        "details": {
+          "reason": "Width values were extracted, but no explicit section-type width specification was found in the supplied documents. Automation abstains rather than assuming engineering thresholds.",
+          "width_rows_count": 9
+        },
+        "evidence_locations": [
+          {
+            "id": "923b97b7-b4b2-46ce-b34e-78496c956efa",
+            "document_id": "0b28fdef-9171-4df2-b6d2-c06ce5d4821a",
+            "page_number": 1,
+            "sheet_name": null,
+            "cell_address": null,
+            "bbox_x0": 38,
+            "bbox_y0": 63.28,
+            "bbox_x1": 270.01,
+            "bbox_y1": 72.78,
+            "locator_text": "Page 1, Row 2: 116+670 124+000 7330 m TCS-1 Mainline Width 7.0 m",
+            "created_at": "2026-12-10T16:31:41.199Z",
+            "document_filename": "NH753B_TCS_Schedule_Synthetic.pdf",
+            "document_type": "tcs_schedule"
+          },
+          {
+            "id": "f2048f28-8937-460e-9cc4-47dcbc9d1319",
+            "document_id": "0b28fdef-9171-4df2-b6d2-c06ce5d4821a",
+            "page_number": 1,
+            "sheet_name": null,
+            "cell_address": null,
+            "bbox_x0": 38,
+            "bbox_y0": 77.27,
+            "bbox_x1": 275.29,
+            "bbox_y1": 86.77,
+            "locator_text": "Page 1, Row 3: 124+000 132+500 8500 m TCS-2 Mainline Width 10.0 m",
+            "created_at": "2026-12-10T16:31:41.199Z",
+            "document_filename": "NH753B_TCS_Schedule_Synthetic.pdf",
+            "document_type": "tcs_schedule"
+          },
+          {
+            "id": "b861a6ab-09e9-4a1a-a6dd-d4857c8c80db",
+            "document_id": "0b28fdef-9171-4df2-b6d2-c06ce5d4821a",
+            "page_number": 1,
+            "sheet_name": null,
+            "cell_address": null,
+            "bbox_x0": 38,
+            "bbox_y0": 91.25,
+            "bbox_x1": 275.29,
+            "bbox_y1": 100.75,
+            "locator_text": "Page 1, Row 4: 132+500 141+000 8500 m TCS-3 Mainline Width 10.0 m",
+            "created_at": "2026-12-10T16:31:41.199Z",
+            "document_filename": "NH753B_TCS_Schedule_Synthetic.pdf",
+            "document_type": "tcs_schedule"
+          },
+          {
+            "id": "24ea7d78-2282-4733-bf25-1aab4fbf38fa",
+            "document_id": "0b28fdef-9171-4df2-b6d2-c06ce5d4821a",
+            "page_number": 1,
+            "sheet_name": null,
+            "cell_address": null,
+            "bbox_x0": 38,
+            "bbox_y0": 105.23,
+            "bbox_x1": 270.01,
+            "bbox_y1": 114.73,
+            "locator_text": "Page 1, Row 5: 141+000 148+500 7500 m TCS-4 Mainline Width 7.0 m",
+            "created_at": "2026-12-10T16:31:41.199Z",
+            "document_filename": "NH753B_TCS_Schedule_Synthetic.pdf",
+            "document_type": "tcs_schedule"
+          },
+          {
+            "id": "c7733584-6762-43a8-82b9-53e9e1c3e0b9",
+            "document_id": "0b28fdef-9171-4df2-b6d2-c06ce5d4821a",
+            "page_number": 1,
+            "sheet_name": null,
+            "cell_address": null,
+            "bbox_x0": 38,
+            "bbox_y0": 119.21,
+            "bbox_x1": 275.29,
+            "bbox_y1": 128.71,
+            "locator_text": "Page 1, Row 6: 148+500 156+000 7500 m TCS-5 Mainline Width 10.0 m",
+            "created_at": "2026-12-10T16:31:41.199Z",
+            "document_filename": "NH753B_TCS_Schedule_Synthetic.pdf",
+            "document_type": "tcs_schedule"
+          },
+          {
+            "id": "ce2d572d-d5c3-4c69-bdb1-079e41baf6b7",
+            "document_id": "0b28fdef-9171-4df2-b6d2-c06ce5d4821a",
+            "page_number": 1,
+            "sheet_name": null,
+            "cell_address": null,
+            "bbox_x0": 38,
+            "bbox_y0": 133.19,
+            "bbox_x1": 275.29,
+            "bbox_y1": 142.69,
+            "locator_text": "Page 1, Row 7: 156+000 164+500 8500 m TCS-6 Mainline Width 10.0 m",
+            "created_at": "2026-12-10T16:31:41.199Z",
+            "document_filename": "NH753B_TCS_Schedule_Synthetic.pdf",
+            "document_type": "tcs_schedule"
+          }
+        ],
+        "created_at": "2026-12-10T16:31:41.257Z"
+      }
+    ],
+    "entity_items": []
+  },
+  "evaluation": "Not yet measured"
+}

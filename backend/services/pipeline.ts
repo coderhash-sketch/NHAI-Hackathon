@@ -1,0 +1,475 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import { config } from '../core/config.ts';
+import { resolveConfinedPath } from '../core/security.ts';
+import { nowIso, withTransaction } from '../db/client.ts';
+import { parseAndPersistDrawingText } from '../ingestion/drawing_text.ts';
+import { parseAndPersistPdfDocument } from '../ingestion/pdf_parser.ts';
+import { parseAndPersistWorkbook } from '../ingestion/workbook_parser.ts';
+import { computeIndicativeCostAtRisk } from '../prioritisation/cost_at_risk.ts';
+import { resolveSeverityWithConfidenceCap } from '../prioritisation/severity.ts';
+import { buildProjectGraph, getCascadeDetailsForEntities } from '../resolution/cascade.ts';
+import { resolveProjectEntities } from '../resolution/entity_resolver.ts';
+import { executeRuleEngine } from '../rules/engine.ts';
+import { loadRulePack } from '../rules/loader.ts';
+import type { ValidationContext } from '../rules/validators/types.ts';
+import { appendAuditEvent } from './audit.ts';
+
+export const PIPELINE_STAGES = [
+  'inventory',
+  'parse',
+  'normalise',
+  'resolve',
+  'validate',
+  'rank',
+] as const;
+
+export function buildValidationContext(db: DatabaseSync, projectId: string): ValidationContext {
+  const project = db
+    .prepare('SELECT id, start_chainage_m, end_chainage_m FROM projects WHERE id = ?')
+    .get(projectId) as { id: string; start_chainage_m: number | null; end_chainage_m: number | null };
+
+  const documents = db
+    .prepare('SELECT id, filename, document_type, has_text_layer, parse_status FROM documents WHERE project_id = ?')
+    .all(projectId) as Array<{
+    id: string;
+    filename: string;
+    document_type: string;
+    has_text_layer: number | null;
+    parse_status: string;
+  }>;
+
+  const entitiesRows = db
+    .prepare(`
+      SELECT id, kind, identifier, start_chainage_m, end_chainage_m,
+             display_start_chainage, display_end_chainage, match_confidence, resolution_status
+      FROM project_entities
+      WHERE project_id = ?
+    `)
+    .all(projectId) as Array<{
+    id: string;
+    kind: string;
+    identifier: string | null;
+    start_chainage_m: number | null;
+    end_chainage_m: number | null;
+    display_start_chainage: string | null;
+    display_end_chainage: string | null;
+    match_confidence: string | null;
+    resolution_status: string;
+  }>;
+
+  const factsRows = db
+    .prepare(`
+      SELECT f.id, f.document_id, d.document_type, d.filename AS document_filename,
+             f.source_location_id, f.entity_id, f.parameter, f.raw_text, f.value_text,
+             f.value_decimal, f.value_integer, f.unit, f.confidence, f.normalisation_metadata,
+             sl.sheet_name, sl.cell_address, sl.page_number, sl.locator_text
+      FROM facts f
+      JOIN documents d ON d.id = f.document_id
+      JOIN source_locations sl ON sl.id = f.source_location_id
+      WHERE f.project_id = ?
+    `)
+    .all(projectId) as Array<{
+    id: string;
+    document_id: string;
+    document_type: string;
+    document_filename: string;
+    source_location_id: string;
+    entity_id: string | null;
+    parameter: string;
+    raw_text: string;
+    value_text: string | null;
+    value_decimal: string | null;
+    value_integer: number | null;
+    unit: string | null;
+    confidence: string;
+    normalisation_metadata: string;
+    sheet_name: string | null;
+    cell_address: string | null;
+    page_number: number | null;
+    locator_text: string | null;
+  }>;
+
+  const factsByEntity = new Map<string, typeof factsRows>();
+  const unattachedFacts: ValidationContext['unattachedFacts'] = [];
+
+  for (const fr of factsRows) {
+    if (fr.entity_id) {
+      const arr = factsByEntity.get(fr.entity_id) || [];
+      arr.push(fr);
+      factsByEntity.set(fr.entity_id, arr);
+    } else {
+      unattachedFacts.push({
+        id: fr.id,
+        document_id: fr.document_id,
+        document_type: fr.document_type,
+        parameter: fr.parameter,
+        raw_text: fr.raw_text,
+        value_text: fr.value_text,
+        value_decimal: fr.value_decimal,
+        value_integer: fr.value_integer,
+        unit: fr.unit,
+        confidence: Number(fr.confidence),
+        source_location_id: fr.source_location_id,
+        normalisation_metadata: JSON.parse(fr.normalisation_metadata || '{}'),
+      });
+    }
+  }
+
+  const entities: ValidationContext['entities'] = entitiesRows.map((e) => {
+    const entFacts = factsByEntity.get(e.id) || [];
+    const firstFact = entFacts[0];
+    return {
+      id: e.id,
+      kind: e.kind,
+      identifier: e.identifier,
+      start_chainage_m: e.start_chainage_m,
+      end_chainage_m: e.end_chainage_m,
+      display_start_chainage: e.display_start_chainage,
+      display_end_chainage: e.display_end_chainage,
+      match_confidence: Number(e.match_confidence ?? '0.8'),
+      resolution_status: e.resolution_status,
+      document_id: firstFact?.document_id ?? null,
+      document_type: firstFact?.document_type ?? null,
+      document_filename: firstFact?.document_filename ?? null,
+      facts: entFacts.map((fr) => ({
+        id: fr.id,
+        parameter: fr.parameter,
+        raw_text: fr.raw_text,
+        value_text: fr.value_text,
+        value_decimal: fr.value_decimal,
+        value_integer: fr.value_integer,
+        unit: fr.unit,
+        confidence: Number(fr.confidence),
+        source_location_id: fr.source_location_id,
+        sheet_name: fr.sheet_name,
+        cell_address: fr.cell_address,
+        page_number: fr.page_number,
+        locator_text: fr.locator_text,
+        normalisation_metadata: JSON.parse(fr.normalisation_metadata || '{}'),
+      })),
+    };
+  });
+
+  const linkRows = db
+    .prepare('SELECT id, source_entity_id, target_entity_id, relation, match_confidence, rationale FROM entity_links WHERE project_id = ?')
+    .all(projectId) as Array<{
+    id: string;
+    source_entity_id: string;
+    target_entity_id: string;
+    relation: string;
+    match_confidence: string;
+    rationale: string;
+  }>;
+
+  return {
+    project,
+    documents: documents.map((d) => ({
+      id: d.id,
+      filename: d.filename,
+      document_type: d.document_type,
+      has_text_layer: d.has_text_layer === null ? null : Boolean(d.has_text_layer),
+      parse_status: d.parse_status,
+    })),
+    entities,
+    unattachedFacts,
+    entityLinks: linkRows.map((l) => ({
+      id: l.id,
+      source_entity_id: l.source_entity_id,
+      target_entity_id: l.target_entity_id,
+      relation: l.relation,
+      match_confidence: Number(l.match_confidence),
+      rationale: JSON.parse(l.rationale || '{}'),
+    })),
+  };
+}
+
+export async function runProjectPipeline(
+  db: DatabaseSync,
+  params: {
+    projectId: string;
+    actorUserId: string;
+    rulePackName?: string;
+    uploadDir?: string;
+  }
+) {
+  const pack = loadRulePack(params.rulePackName || 'nh753b');
+  const runId = randomUUID();
+  const startedAt = nowIso();
+  const uploadRoot = params.uploadDir || config.uploadDir;
+
+  const initialSummary = {
+    stages: {
+      inventory: 'completed',
+      parse: 'running',
+      normalise: 'pending',
+      resolve: 'pending',
+      validate: 'pending',
+      rank: 'pending',
+    },
+    counts: {},
+    duration_ms: 0,
+  };
+
+  withTransaction(db, () => {
+    db.prepare(`
+      INSERT INTO processing_runs (
+        id, project_id, status, rule_pack_version, rule_pack_hash, started_at, completed_at, summary_json, error_summary
+      ) VALUES (?, ?, 'running', ?, ?, ?, NULL, ?, NULL)
+    `).run(runId, params.projectId, pack.pack_version, pack.pack_hash, startedAt, JSON.stringify(initialSummary));
+
+    db.prepare(`UPDATE projects SET status = 'processing', updated_at = ? WHERE id = ?`).run(
+      startedAt,
+      params.projectId
+    );
+
+    appendAuditEvent(db, {
+      projectId: params.projectId,
+      actorUserId: params.actorUserId,
+      eventType: 'run.started',
+      objectType: 'processing_run',
+      objectId: runId,
+      payload: { rule_pack: pack.pack_id, rule_pack_version: pack.pack_version, rule_pack_hash: pack.pack_hash },
+    });
+  });
+
+  const t0 = Date.now();
+  const stageErrors: string[] = [];
+
+  try {
+    // Stage 2: Parse (only queued/unparsed documents; clear prior facts for re-parsed docs)
+    const docs = db
+      .prepare('SELECT id, filename, storage_key, document_type, mime_type, parse_status FROM documents WHERE project_id = ?')
+      .all(params.projectId) as Array<{
+      id: string;
+      filename: string;
+      storage_key: string;
+      document_type: string;
+      mime_type: string;
+      parse_status: string;
+    }>;
+
+    for (const doc of docs) {
+      // Check if facts already exist for parsed doc
+      const existingFacts = (
+        db.prepare('SELECT COUNT(*) AS cnt FROM facts WHERE document_id = ?').get(doc.id) as { cnt: number }
+      ).cnt;
+      if (doc.parse_status === 'parsed' && existingFacts > 0) continue;
+
+      if (doc.document_type === 'presentation') {
+        db.prepare(`UPDATE documents SET parse_status = 'partial' WHERE id = ?`).run(doc.id);
+        continue;
+      }
+
+      const filePath = resolveConfinedPath(uploadRoot, doc.storage_key);
+      try {
+        // Clear partial prior facts before parsing
+        db.prepare('DELETE FROM facts WHERE document_id = ?').run(doc.id);
+        db.prepare('DELETE FROM source_locations WHERE document_id = ?').run(doc.id);
+
+        if (doc.mime_type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') {
+          await parseAndPersistWorkbook(db, { projectId: params.projectId, documentId: doc.id, filePath });
+        } else if (doc.document_type === 'tcs_drawing') {
+          await parseAndPersistDrawingText(db, { projectId: params.projectId, documentId: doc.id, filePath });
+        } else if (doc.mime_type === 'application/pdf') {
+          await parseAndPersistPdfDocument(db, {
+            projectId: params.projectId,
+            documentId: doc.id,
+            documentType: doc.document_type,
+            filePath,
+          });
+        }
+      } catch (err) {
+        db.prepare(`UPDATE documents SET parse_status = 'failed' WHERE id = ?`).run(doc.id);
+        stageErrors.push(`Failed parsing "${doc.filename}": ${err instanceof Error ? err.message : 'unknown error'}`);
+      }
+    }
+
+    // Stage 3 & 4: Normalise & Resolve entities
+    const resolution = resolveProjectEntities(db, params.projectId);
+
+    // Stage 5: Validate deterministically
+    const ctx = buildValidationContext(db, params.projectId);
+    const ruleOutputs = executeRuleEngine(ctx, pack.rules);
+    const graph = buildProjectGraph(db, params.projectId);
+
+    // Stage 6: Persist RuleResults + Findings with Severity, Cost-at-Risk, and Impact Cascade
+    const tsDone = nowIso();
+    let totalFindings = 0;
+    let needsHumanCount = resolution.ambiguousCount;
+    const outcomeCounts: Record<string, number> = {
+      consistent: 0,
+      potential_discrepancy: 0,
+      not_applicable: 0,
+      insufficient_evidence: 0,
+      manual_verification_required: 0,
+    };
+
+    withTransaction(db, () => {
+      const insertRuleResult = db.prepare(`
+        INSERT INTO rule_results (id, run_id, rule_id, outcome, details_json, evidence_location_ids, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `);
+
+      const insertFinding = db.prepare(`
+        INSERT INTO findings (
+          id, project_id, run_id, rule_id, rule_version, title, description, outcome,
+          severity, chainage_start_m, chainage_end_m, compared_values, evidence_location_ids,
+          cost_low, cost_high, cost_method, cascade_entity_ids, suggested_action, status,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'potential_discrepancy', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_review', ?, ?)
+      `);
+
+      const ruleById = new Map(pack.rules.map((r) => [r.id, r]));
+
+      for (const out of ruleOutputs) {
+        outcomeCounts[out.outcome] = (outcomeCounts[out.outcome] || 0) + 1;
+        if (out.outcome === 'insufficient_evidence' || out.outcome === 'manual_verification_required') {
+          needsHumanCount += 1;
+        }
+
+        insertRuleResult.run(
+          randomUUID(),
+          runId,
+          out.rule_id,
+          out.outcome,
+          JSON.stringify(out.details),
+          JSON.stringify(Array.from(new Set(out.evidence_location_ids))),
+          tsDone
+        );
+
+        if (out.outcome !== 'potential_discrepancy') continue;
+
+        const ruleDef = ruleById.get(out.rule_id)!;
+        for (const cand of out.findings) {
+          const { severity, cappedByConfidence } = resolveSeverityWithConfidenceCap(
+            ruleDef.default_severity,
+            cand.min_confidence,
+            cand.severity_override
+          );
+          const cost = computeIndicativeCostAtRisk(ctx, cand);
+          const cascade = getCascadeDetailsForEntities(db, graph, cand.entity_ids);
+
+          const comparedPayload = {
+            ...cand.compared_values,
+            min_confidence: Number(cand.min_confidence.toFixed(3)),
+            severity_capped_by_confidence: cappedByConfidence,
+          };
+
+          insertFinding.run(
+            randomUUID(),
+            params.projectId,
+            runId,
+            out.rule_id,
+            ruleDef.version,
+            cand.title,
+            cand.description,
+            severity,
+            cand.chainage_start_m,
+            cand.chainage_end_m,
+            JSON.stringify(comparedPayload),
+            JSON.stringify(Array.from(new Set(cand.evidence_location_ids))),
+            cost.cost_low,
+            cost.cost_high,
+            cost.cost_method,
+            JSON.stringify(cascade.cascadeEntityIds),
+            cand.suggested_action,
+            tsDone,
+            tsDone
+          );
+          totalFindings += 1;
+        }
+      }
+
+      const finalRunStatus =
+        stageErrors.length > 0 || docs.some((d) => d.parse_status === 'partial')
+          ? 'partial'
+          : 'completed';
+      const durationMs = Date.now() - t0;
+
+      const summary = {
+        stages: {
+          inventory: 'completed',
+          parse: stageErrors.length > 0 ? 'partial' : 'completed',
+          normalise: 'completed',
+          resolve: 'completed',
+          validate: 'completed',
+          rank: 'completed',
+        },
+        counts: {
+          documents: docs.length,
+          facts: ctx.entities.reduce((a, e) => a + e.facts.length, 0) + ctx.unattachedFacts.length,
+          entities: resolution.entities.length,
+          entity_links: resolution.linkCount,
+          ambiguous_entities: resolution.ambiguousCount,
+          findings: totalFindings,
+          needs_human: needsHumanCount,
+          rule_outcomes: outcomeCounts,
+        },
+        duration_ms: durationMs,
+      };
+
+      db.prepare(`
+        UPDATE processing_runs
+        SET status = ?, completed_at = ?, summary_json = ?, error_summary = ?
+        WHERE id = ?
+      `).run(
+        finalRunStatus,
+        tsDone,
+        JSON.stringify(summary),
+        stageErrors.length > 0 ? stageErrors.join('; ') : null,
+        runId
+      );
+
+      db.prepare(`UPDATE projects SET status = 'ready', updated_at = ? WHERE id = ?`).run(
+        tsDone,
+        params.projectId
+      );
+
+      appendAuditEvent(db, {
+        projectId: params.projectId,
+        actorUserId: params.actorUserId,
+        eventType: 'run.completed',
+        objectType: 'processing_run',
+        objectId: runId,
+        payload: {
+          status: finalRunStatus,
+          findings: totalFindings,
+          needs_human: needsHumanCount,
+          duration_ms: durationMs,
+        },
+      });
+    });
+
+    return getRunDetail(db, runId);
+  } catch (err) {
+    const tsFail = nowIso();
+    const message = err instanceof Error ? err.message : 'Pipeline execution error';
+    db.prepare(`
+      UPDATE processing_runs SET status = 'failed', completed_at = ?, error_summary = ? WHERE id = ?
+    `).run(tsFail, message, runId);
+    db.prepare(`UPDATE projects SET status = 'failed', updated_at = ? WHERE id = ?`).run(
+      tsFail,
+      params.projectId
+    );
+    throw err;
+  }
+}
+
+export function getRunDetail(db: DatabaseSync, runId: string) {
+  const row = db.prepare('SELECT * FROM processing_runs WHERE id = ?').get(runId) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) return null;
+  return {
+    id: row.id,
+    project_id: row.project_id,
+    status: row.status,
+    rule_pack_version: row.rule_pack_version,
+    rule_pack_hash: row.rule_pack_hash,
+    started_at: row.started_at,
+    completed_at: row.completed_at,
+    summary: JSON.parse(String(row.summary_json || '{}')),
+    error_summary: row.error_summary ?? null,
+  };
+}

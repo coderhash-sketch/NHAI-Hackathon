@@ -1,0 +1,82 @@
+rules:
+  - id: R-B01
+    version: 1
+    title: "Service-road chainage and TCS reference reconcile between Schedule B and TCS Schedule"
+    description: "Compares service-road chainage boundaries, length, and TCS identifier between Schedule B and the TCS Schedule."
+    applies_to:
+      - service_road
+    inputs:
+      source_a: schedule_b
+      source_b: tcs_schedule
+      parameters:
+        - from_chainage
+        - to_chainage
+        - stated_length
+        - tcs_number
+    tolerance:
+      metres: 1
+    clause_reference: "Schedule B / TCS Schedule cross-reference"
+    default_severity: major
+    approval_status: approved
+
+  - id: R-B02
+    version: 1
+    title: "Slip-road chainage and TCS reference reconcile between Schedule B and TCS Schedule"
+    description: "Compares slip-road chainage boundaries, length, and TCS identifier between Schedule B and the TCS Schedule."
+    applies_to:
+      - slip_road
+    inputs:
+      source_a: schedule_b
+      source_b: tcs_schedule
+      parameters:
+        - from_chainage
+        - to_chainage
+        - stated_length
+        - tcs_number
+    tolerance:
+      metres: 1
+    clause_reference: "Schedule B / TCS Schedule cross-reference"
+    default_severity: major
+    approval_status: approved
+
+  - id: R-B03
+    version: 1
+    title: "Schedule B LHS/RHS row totals and summary table totals reconcile"
+    description: "Verifies that individual LHS/RHS row lengths sum to the stated table or section total within Schedule B."
+    applies_to:
+      - service_road
+      - slip_road
+      - section
+    inputs:
+      source: schedule_b
+      parameters:
+        - lhs_length
+        - rhs_length
+        - stated_length
+        - table_total_length
+    tolerance:
+      metres: 1
+    clause_reference: "Schedule B quantity summation"
+    default_severity: major
+    approval_status: approved
+
+  - id: R-B04
+    version: 1
+    title: "Carriageway width plausibility against stated section type"
+    description: "Checks extracted width against explicitly supplied section-type width specifications; abstains for manual verification if no reference width spec is extracted."
+    applies_to:
+      - section
+      - service_road
+      - slip_road
+    inputs:
+      source: tcs_schedule
+      parameters:
+        - width
+        - section_type
+        - spec_width_min
+        - spec_width_max
+    tolerance:
+      metres: 0.05
+    clause_reference: null
+    default_severity: minor
+    approval_status: approved

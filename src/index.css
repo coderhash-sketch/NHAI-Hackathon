@@ -1,0 +1,77 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-sans: 'Public Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+
+    --bg-midnight: #07111F;
+    --bg-sidebar: #0B1525;
+    --bg-surface: #101F32;
+    --bg-elevated: #14273E;
+    --border-subtle: #20334A;
+    --accent-cyan: #16C7E8;
+    --accent-teal: #14B8A6;
+    --text-primary: #EAF2F8;
+    --text-muted: #91A4B7;
+    --alert-critical: #EF4444;
+    --alert-major: #F59E0B;
+  }
+
+  html {
+    color-scheme: dark;
+    background-color: #07111F;
+    color: #EAF2F8;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #07111F;
+    color: #EAF2F8;
+    letter-spacing: 0.01em;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Dark command-center scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #07111F;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1B324D;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #28476C;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,55 @@
+rules:
+  - id: R-A01
+    version: 1
+    title: "TCS row stated length equals To minus From chainage"
+    description: "Verifies whether each TCS schedule row's stated length matches end_chainage_m minus start_chainage_m within tolerance."
+    applies_to:
+      - section
+      - service_road
+      - slip_road
+    inputs:
+      source: tcs_schedule
+      parameters:
+        - from_chainage
+        - to_chainage
+        - stated_length
+    tolerance:
+      metres: 1
+    clause_reference: "TCS Schedule arithmetic consistency"
+    default_severity: major
+    approval_status: approved
+
+  - id: R-A02
+    version: 1
+    title: "TCS schedule rows are contiguous without gaps or overlaps"
+    description: "Checks sequential TCS mainline rows sorted by chainage for discontinuities (gaps) or overlapping chainage intervals."
+    applies_to:
+      - section
+    inputs:
+      source: tcs_schedule
+      parameters:
+        - from_chainage
+        - to_chainage
+    tolerance:
+      metres: 0
+    clause_reference: "TCS Schedule linear continuity"
+    default_severity: major
+    approval_status: approved
+
+  - id: R-A03
+    version: 1
+    title: "TCS mainline coverage equals project chainage span"
+    description: "Compares total non-overlapping TCS mainline coverage against the project's configured start_chainage_m to end_chainage_m span."
+    applies_to:
+      - section
+    inputs:
+      source: tcs_schedule
+      parameters:
+        - from_chainage
+        - to_chainage
+        - project_span
+    tolerance:
+      metres: 1
+    clause_reference: "Project scope chainage span"
+    default_severity: critical
+    approval_status: approved

@@ -1,0 +1,6 @@
+{
+  "name": "MargDrishti — DPR Assurance Workbench",
+  "description": "Chainage-indexed Detailed Project Report (DPR) evidence and deterministic assurance engine for NHAI engineering review.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
