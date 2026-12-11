@@ -1,6 +1,8 @@
 rules:
   - id: R-A01
     version: 1
+    category: A
+    coverage_status: automated
     title: "TCS row stated length equals To minus From chainage"
     description: "Verifies whether each TCS schedule row's stated length matches end_chainage_m minus start_chainage_m within tolerance."
     applies_to:
@@ -21,6 +23,8 @@ rules:
 
   - id: R-A02
     version: 1
+    category: A
+    coverage_status: automated
     title: "TCS schedule rows are contiguous without gaps or overlaps"
     description: "Checks sequential TCS mainline rows sorted by chainage for discontinuities (gaps) or overlapping chainage intervals."
     applies_to:
@@ -38,6 +42,8 @@ rules:
 
   - id: R-A03
     version: 1
+    category: A
+    coverage_status: automated
     title: "TCS mainline coverage equals project chainage span"
     description: "Compares total non-overlapping TCS mainline coverage against the project's configured start_chainage_m to end_chainage_m span."
     applies_to:

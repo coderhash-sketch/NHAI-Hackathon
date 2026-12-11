@@ -24,6 +24,9 @@ export interface ExtractedFactDraft {
     bbox_y0: number;
     bbox_x1: number;
     bbox_y1: number;
+    table_id?: string | null;
+    row_index?: number | null;
+    col_index?: number | null;
     locator_text: string;
   };
   facts: Array<{
@@ -67,7 +70,6 @@ export async function extractPdfLines(buffer: Buffer): Promise<{
         if (!('str' in rawItem) || !rawItem.str.trim()) continue;
         totalChars += rawItem.str.trim().length;
 
-        // Convert PDF transform to top-left coordinate system matching viewport scale=1.0
         const tx = pdfjsLib.Util.transform(viewport.transform, rawItem.transform);
         const fontHeight = Math.max(Math.hypot(tx[2], tx[3]), rawItem.height || 10);
         const x0 = tx[4];
@@ -84,7 +86,6 @@ export async function extractPdfLines(buffer: Buffer): Promise<{
         });
       }
 
-      // Group items into horizontal lines (within 3.5pt vertical tolerance)
       items.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
       const grouped: ItemBox[][] = [];
       for (const item of items) {
@@ -132,11 +133,38 @@ export async function extractPdfLines(buffer: Buffer): Promise<{
 const CHAINAGE_REGEX = /\b\d{1,4}\+\d{1,5}(?:\.\d+)?\b/g;
 const TCS_REGEX = /\b(?:TCS|TYPE)[-\s_]?0*\d+[A-Z]?\b/i;
 
-function detectSectionKind(text: string): 'service_road' | 'slip_road' | 'section' {
+function detectSectionKind(
+  text: string
+):
+  | 'service_road'
+  | 'slip_road'
+  | 'bridge'
+  | 'culvert'
+  | 'underpass'
+  | 'junction'
+  | 'toll_plaza'
+  | 'retaining_wall'
+  | 'section' {
   const lower = text.toLowerCase();
   if (lower.includes('service road') || /\bsr[-\s]?\d*/i.test(lower)) return 'service_road';
   if (lower.includes('slip road') || lower.includes('ramp')) return 'slip_road';
+  if (lower.includes('major bridge') || lower.includes('minor bridge') || /\bmjb\b|\bmnb\b|\brob\b|\brub\b/i.test(lower)) {
+    return 'bridge';
+  }
+  if (lower.includes('culvert') || /\bhpc\b|\bbox culvert\b/i.test(lower)) return 'culvert';
+  if (lower.includes('underpass') || /\bvup\b|\blvup\b|\bpup\b|\bsvup\b/i.test(lower)) return 'underpass';
+  if (lower.includes('junction') || lower.includes('interchange')) return 'junction';
+  if (lower.includes('toll plaza')) return 'toll_plaza';
+  if (lower.includes('retaining wall') || lower.includes('re wall')) return 'retaining_wall';
   return 'section';
+}
+
+function extractStructureIdentifier(text: string): string | null {
+  const m = text.match(
+    /\b(?:MJB|MNB|ROB|RUB|VUP|LVUP|SVUP|PUP|HPC|BC|CUL|BR|STR)[-\s_/]?\d+[A-Z]?\b/i
+  );
+  if (m) return m[0].toUpperCase().replace(/\s+/g, '-');
+  return null;
 }
 
 function extractLengthAndWidth(textWithoutChainages: string): {
@@ -180,7 +208,6 @@ function extractLengthAndWidth(textWithoutChainages: string): {
     }
   }
 
-  // Extract explicit length token (prefer explicit Length=... or numeric value + m/km or standalone column number)
   let lengthVal: string | null = null;
   let lengthUnit: string | null = null;
   let lengthRaw: string | null = null;
@@ -197,7 +224,6 @@ function extractLengthAndWidth(textWithoutChainages: string): {
       lengthRaw = explicitLen[0];
     }
   } else {
-    // Fallback: look for "<number> m" or "<number> km" not preceded by width
     const stripped = textWithoutChainages
       .replace(/(?:width|cw|carriageway)\s*[:=]?\s*\d+(?:\.\d+)?\s*(?:m|mm)?/gi, ' ')
       .replace(/\b(?:LHS|RHS)\s*[:=]?\s*[\d,]+(?:\.\d+)?\s*(?:m|km)?/gi, ' ')
@@ -213,9 +239,7 @@ function extractLengthAndWidth(textWithoutChainages: string): {
         lengthRaw = unitLen[0];
       }
     } else {
-      // Bare numeric column after chainages (e.g. "116+670 118+000 1330 TCS-1")
       const tokens = stripped.match(/\b[\d,]+(?:\.\d+)?\b/g) || [];
-      // Skip likely row serial number (small integer 1..300 at start) and pick length candidate
       const candidate = tokens.find((t, idx) => {
         const n = Number(t.replace(/,/g, ''));
         if (idx === 0 && tokens.length > 1 && Number.isInteger(n) && n <= 200) return false;
@@ -241,12 +265,17 @@ export function parseStructuredPdfLines(
 ): ExtractedFactDraft[] {
   const drafts: ExtractedFactDraft[] = [];
   let rowSeq = 0;
+  let activeTableId = `${documentType}_t1`;
 
   for (const line of lines) {
     const text = line.text;
     const lower = text.toLowerCase();
 
-    // Check for explicit width specification lines (for R-B04 when documented)
+    if (lower.includes('schedule') && (lower.includes(':') || lower.includes('table'))) {
+      activeTableId = `${documentType}_p${line.pageNumber}_${rowSeq + 1}`;
+    }
+
+    // 1. Explicit width specification lines (for R-B04 when documented)
     const specMatch = text.match(
       /spec(?:ified)?\s+width\s+(service[_\s]road|slip[_\s]road|mainline|section|2-lane|4-lane)\s*[:=]\s*(\d+(?:\.\d+)?)\s*(?:-|to)\s*(\d+(?:\.\d+)?)\s*m/i
     );
@@ -259,6 +288,8 @@ export function parseStructuredPdfLines(
           bbox_y0: line.bbox.y0,
           bbox_x1: line.bbox.x1,
           bbox_y1: line.bbox.y1,
+          table_id: activeTableId,
+          row_index: rowSeq,
           locator_text: `Page ${line.pageNumber}, Spec Line: ${text.slice(0, 120)}`,
         },
         facts: [
@@ -299,7 +330,130 @@ export function parseStructuredPdfLines(
       continue;
     }
 
-    // Check for Schedule B Table Total line (e.g. "Total Service Road Length = 4250 m")
+    // 2. Explicit IRC / Technical Clause threshold & Pavement/Traffic parameters (for R-E01)
+    const ircMatch = text.match(/\b(IRC\s*[:\-]?\s*(?:SP\s*[:\-]?\s*)?\d+(?:\s*[-:]\s*\d{4})?)\b/i);
+    const clauseNumMatch = text.match(/\bclause\s+(\d+(?:\.\d+)*)\b/i);
+    const cbrMatch = text.match(/\b(?:subgrade\s+)?cbr\s*[:=]?\s*(\d+(?:\.\d+)?)\s*%/i);
+    const msaMatch = text.match(/\b(?:design\s+traffic|msa)\s*[:=]?\s*(\d+(?:\.\d+)?)\s*msa\b/i);
+    const aadtMatch = text.match(/\baadt\s*[:=]?\s*([\d,]+)\s*(?:veh|pcu)?/i);
+
+    if (ircMatch || cbrMatch || msaMatch || aadtMatch) {
+      const techFacts: ExtractedFactDraft['facts'] = [];
+      if (ircMatch) {
+        techFacts.push({
+          parameter: 'irc_code_reference',
+          raw_text: ircMatch[0],
+          value_text: ircMatch[1].toUpperCase().replace(/\s+/g, ''),
+          value_decimal: null,
+          value_integer: null,
+          unit: null,
+          extraction_method: 'pdf_text',
+          confidence: '0.92',
+          normalisation_metadata: {
+            clause_number: clauseNumMatch?.[1] || null,
+            raw_line: text.slice(0, 180),
+            page_width: line.pageWidth,
+            page_height: line.pageHeight,
+          },
+        });
+      }
+      if (cbrMatch) {
+        techFacts.push({
+          parameter: 'subgrade_cbr_pct',
+          raw_text: cbrMatch[0],
+          value_text: cbrMatch[1],
+          value_decimal: cbrMatch[1],
+          value_integer: null,
+          unit: '%',
+          extraction_method: 'pdf_text',
+          confidence: '0.94',
+          normalisation_metadata: { page_width: line.pageWidth, page_height: line.pageHeight },
+        });
+      }
+      if (msaMatch) {
+        techFacts.push({
+          parameter: 'design_traffic_msa',
+          raw_text: msaMatch[0],
+          value_text: msaMatch[1],
+          value_decimal: msaMatch[1],
+          value_integer: null,
+          unit: 'MSA',
+          extraction_method: 'pdf_text',
+          confidence: '0.94',
+          normalisation_metadata: { page_width: line.pageWidth, page_height: line.pageHeight },
+        });
+      }
+      if (aadtMatch) {
+        const parsedAadt = parseIndianNumber(aadtMatch[1]);
+        if (parsedAadt.valid && parsedAadt.decimalStr) {
+          techFacts.push({
+            parameter: 'traffic_aadt',
+            raw_text: aadtMatch[0],
+            value_text: parsedAadt.decimalStr,
+            value_decimal: parsedAadt.decimalStr,
+            value_integer: Math.round(Number(parsedAadt.decimalStr)),
+            unit: 'veh/day',
+            extraction_method: 'pdf_text',
+            confidence: '0.91',
+            normalisation_metadata: { page_width: line.pageWidth, page_height: line.pageHeight },
+          });
+        }
+      }
+      if (techFacts.length > 0) {
+        rowSeq += 1;
+        drafts.push({
+          location: {
+            page_number: line.pageNumber,
+            bbox_x0: line.bbox.x0,
+            bbox_y0: line.bbox.y0,
+            bbox_x1: line.bbox.x1,
+            bbox_y1: line.bbox.y1,
+            row_index: rowSeq,
+            locator_text: `Page ${line.pageNumber}, Technical Spec: ${text.slice(0, 120)}`,
+          },
+          facts: techFacts,
+        });
+      }
+    }
+
+    // 3. Cross-Reference Pointers (for R-D02: Refer Schedule-C, Refer Drawing No..., Refer Annexure-IV, Refer TCS-8A)
+    const refMatch = text.match(
+      /\b(?:refer|see|as\s+per)\s+(schedule[-\s]?[a-d]|annexure[-\s]?[ivx0-9a-z]+|drawing\s+no\.?\s*[a-z0-9\-/]+|tcs[-\s]?\d+[a-z]?|traffic\s+survey(?:\s+report)?|pavement\s+design(?:\s+report)?)\b/i
+    );
+    if (refMatch) {
+      rowSeq += 1;
+      drafts.push({
+        location: {
+          page_number: line.pageNumber,
+          bbox_x0: line.bbox.x0,
+          bbox_y0: line.bbox.y0,
+          bbox_x1: line.bbox.x1,
+          bbox_y1: line.bbox.y1,
+          row_index: rowSeq,
+          locator_text: `Page ${line.pageNumber}, Cross-Ref: ${text.slice(0, 120)}`,
+        },
+        facts: [
+          {
+            parameter: 'cross_reference_pointer',
+            raw_text: refMatch[0],
+            value_text: refMatch[1].trim(),
+            value_decimal: null,
+            value_integer: null,
+            unit: null,
+            extraction_method: 'pdf_text',
+            confidence: '0.92',
+            normalisation_metadata: {
+              row_seq: rowSeq,
+              source_document_type: documentType,
+              page_width: line.pageWidth,
+              page_height: line.pageHeight,
+            },
+          },
+        ],
+      });
+    }
+
+    // 4. Schedule B Table Total line (e.g. "Total Service Road Length = 4250 m")
     if (
       documentType === 'schedule_b' &&
       (lower.includes('total length') || lower.includes('sub-total') || lower.includes('total service road') || lower.includes('total slip road'))
@@ -318,6 +472,8 @@ export function parseStructuredPdfLines(
               bbox_y0: line.bbox.y0,
               bbox_x1: line.bbox.x1,
               bbox_y1: line.bbox.y1,
+              table_id: activeTableId,
+              row_index: rowSeq,
               locator_text: `Page ${line.pageNumber}, Summary Total: ${text.slice(0, 120)}`,
             },
             facts: [
@@ -345,15 +501,16 @@ export function parseStructuredPdfLines(
       }
     }
 
-    // Extract chainage-indexed table rows
+    // 5. Chainage-indexed table rows & structures
     const chainages: string[] = Array.from(text.match(CHAINAGE_REGEX) ?? []);
+    const structId = extractStructureIdentifier(text);
+
     if (chainages.length >= 2) {
       const fromRaw = chainages[0] ?? '';
       const toRaw = chainages[1] ?? '';
       const fromParsed = parseChainage(fromRaw);
       const toParsed = parseChainage(toRaw);
       if (!fromParsed.valid || !toParsed.valid) {
-        // Represent parser uncertainty explicitly instead of silently correcting
         rowSeq += 1;
         drafts.push({
           location: {
@@ -362,6 +519,8 @@ export function parseStructuredPdfLines(
             bbox_y0: line.bbox.y0,
             bbox_x1: line.bbox.x1,
             bbox_y1: line.bbox.y1,
+            table_id: activeTableId,
+            row_index: rowSeq,
             locator_text: `Page ${line.pageNumber}, Unparsed Row: ${text.slice(0, 120)}`,
           },
           facts: [
@@ -402,8 +561,10 @@ export function parseStructuredPdfLines(
 
       const baseMeta = {
         row_seq: rowSeq,
+        table_id: activeTableId,
         section_kind: sectionKind,
         document_type: documentType,
+        structure_id: structId,
         page_width: line.pageWidth,
         page_height: line.pageHeight,
       };
@@ -489,6 +650,20 @@ export function parseStructuredPdfLines(
         });
       }
 
+      if (structId) {
+        rowFacts.push({
+          parameter: 'structure_identifier',
+          raw_text: structId,
+          value_text: structId,
+          value_decimal: null,
+          value_integer: null,
+          unit: null,
+          extraction_method: 'pdf_text',
+          confidence,
+          normalisation_metadata: baseMeta,
+        });
+      }
+
       if (dims.widthVal !== null) {
         rowFacts.push({
           parameter: 'width',
@@ -522,10 +697,78 @@ export function parseStructuredPdfLines(
           bbox_y0: line.bbox.y0,
           bbox_x1: line.bbox.x1,
           bbox_y1: line.bbox.y1,
+          table_id: activeTableId,
+          row_index: rowSeq,
           locator_text: `Page ${line.pageNumber}, Row ${rowSeq}: ${text.slice(0, 120)}`,
         },
         facts: rowFacts,
       });
+    } else if (chainages.length === 1 && (structId || detectSectionKind(text) !== 'section')) {
+      // Point infrastructure structure (Culvert / Minor Bridge / VUP / Junction at single chainage)
+      const ptParsed = parseChainage(chainages[0]);
+      if (ptParsed.valid) {
+        rowSeq += 1;
+        const kind = detectSectionKind(text);
+        const baseMeta = {
+          row_seq: rowSeq,
+          table_id: activeTableId,
+          section_kind: kind,
+          document_type: documentType,
+          structure_id: structId,
+          page_width: line.pageWidth,
+          page_height: line.pageHeight,
+        };
+        const ptFacts: ExtractedFactDraft['facts'] = [
+          {
+            parameter: 'from_chainage',
+            raw_text: chainages[0],
+            value_text: ptParsed.display,
+            value_decimal: String(ptParsed.metres),
+            value_integer: ptParsed.metres,
+            unit: 'm',
+            extraction_method: 'pdf_text',
+            confidence: '0.90',
+            normalisation_metadata: baseMeta,
+          },
+          {
+            parameter: 'section_type',
+            raw_text: text,
+            value_text: kind,
+            value_decimal: null,
+            value_integer: null,
+            unit: null,
+            extraction_method: 'pdf_text',
+            confidence: '0.90',
+            normalisation_metadata: baseMeta,
+          },
+        ];
+        if (structId) {
+          ptFacts.push({
+            parameter: 'structure_identifier',
+            raw_text: structId,
+            value_text: structId,
+            value_decimal: null,
+            value_integer: null,
+            unit: null,
+            extraction_method: 'pdf_text',
+            confidence: '0.92',
+            normalisation_metadata: baseMeta,
+          });
+        }
+        drafts.push({
+          location: {
+            page_number: line.pageNumber,
+            bbox_x0: line.bbox.x0,
+            bbox_y0: line.bbox.y0,
+            bbox_x1: line.bbox.x1,
+            bbox_y1: line.bbox.y1,
+            table_id: activeTableId,
+            row_index: rowSeq,
+            locator_text: `Page ${line.pageNumber}, Structure ${structId || kind}: ${text.slice(0, 120)}`,
+          },
+          facts: ptFacts,
+        });
+      }
     }
   }
 
@@ -540,15 +783,17 @@ export async function parseAndPersistPdfDocument(
     documentType: string;
     filePath: string;
   }
-): Promise<{ factCount: number; hasTextLayer: boolean; parseStatus: 'parsed' | 'partial' }> {
+): Promise<{ factCount: number; hasTextLayer: boolean; parseStatus: 'parsed' | 'partial'; durationMs: number }> {
+  const t0 = Date.now();
   const buffer = fs.readFileSync(params.filePath);
   const { hasTextLayer, lines } = await extractPdfLines(buffer);
 
   if (!hasTextLayer) {
-    db.prepare(`UPDATE documents SET has_text_layer = 0, parse_status = 'partial' WHERE id = ?`).run(
-      params.documentId
-    );
-    return { factCount: 0, hasTextLayer: false, parseStatus: 'partial' };
+    const durationMs = Date.now() - t0;
+    db.prepare(
+      `UPDATE documents SET has_text_layer = 0, parse_status = 'partial', processing_duration_ms = ?, error_details = ? WHERE id = ?`
+    ).run(durationMs, 'No embedded text layer found (OCR is disabled by default; requires manual verification).', params.documentId);
+    return { factCount: 0, hasTextLayer: false, parseStatus: 'partial', durationMs };
   }
 
   const drafts = parseStructuredPdfLines(lines, params.documentType);
@@ -559,8 +804,8 @@ export async function parseAndPersistPdfDocument(
     const insertLoc = db.prepare(`
       INSERT INTO source_locations (
         id, document_id, page_number, sheet_name, cell_address,
-        bbox_x0, bbox_y0, bbox_x1, bbox_y1, locator_text, created_at
-      ) VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)
+        bbox_x0, bbox_y0, bbox_x1, bbox_y1, table_id, row_index, col_index, locator_text, created_at
+      ) VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const insertFact = db.prepare(`
@@ -581,6 +826,9 @@ export async function parseAndPersistPdfDocument(
         String(draft.location.bbox_y0),
         String(draft.location.bbox_x1),
         String(draft.location.bbox_y1),
+        draft.location.table_id ?? null,
+        draft.location.row_index ?? null,
+        draft.location.col_index ?? null,
         draft.location.locator_text,
         ts
       );
@@ -606,9 +854,14 @@ export async function parseAndPersistPdfDocument(
       }
     }
 
+    const durationMs = Date.now() - t0;
     const parseStatus = factCount > 0 ? 'parsed' : 'partial';
-    db.prepare(`UPDATE documents SET has_text_layer = 1, parse_status = ? WHERE id = ?`).run(
+    db.prepare(
+      `UPDATE documents SET has_text_layer = 1, parse_status = ?, processing_duration_ms = ?, error_details = ? WHERE id = ?`
+    ).run(
       parseStatus,
+      durationMs,
+      factCount === 0 ? 'Embedded text present, but no structured chainage/technical rows matched extraction patterns.' : null,
       params.documentId
     );
   });
@@ -617,5 +870,6 @@ export async function parseAndPersistPdfDocument(
     factCount,
     hasTextLayer: true,
     parseStatus: factCount > 0 ? 'parsed' : 'partial',
+    durationMs: Date.now() - t0,
   };
 }

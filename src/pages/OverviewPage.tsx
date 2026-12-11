@@ -273,7 +273,11 @@ export function OverviewPage({
           <div className="text-2xl font-bold text-[#F59E0B] font-mono tabular-nums mt-1">
             {project.counts.potential_discrepancies}
           </div>
-          <div className="text-[11px] text-[#91A4B7] mt-1">Pending officer verification</div>
+          <div className="text-[11px] text-[#91A4B7] mt-1">
+            {findings.filter((f) => f.cost_at_risk !== null).length > 0
+              ? `${findings.filter((f) => f.cost_at_risk !== null).length} linked to traceable BOQ cost`
+              : 'Pending officer verification'}
+          </div>
         </div>
 
         <div className="bg-[#101F32] border border-[#20334A] rounded-md p-4">

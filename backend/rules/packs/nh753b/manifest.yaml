@@ -1,8 +1,10 @@
 pack_id: nh753b
-pack_version: "1.0.0"
+pack_version: "1.1.0"
 title: "NH-753B DPR Deterministic Assurance Rule Pack"
-description: "Starter deterministic rule pack for TCS Schedule, Schedule B, and Cost Estimate Workbook verification."
+description: "Deterministic rule pack covering Categories A-E: TCS Arithmetic, Schedule B Cross-Reconciliation, BOQ/Workbook Arithmetic, Completeness & Cross-Reference Checks, and Clause-Linked Technical Verification."
 files:
   - schedule_tcs.yaml
   - schedule_b.yaml
   - workbook.yaml
+  - completeness_crossref.yaml
+  - technical_clauses.yaml

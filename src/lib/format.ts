@@ -26,8 +26,15 @@ export function formatInr(amount: number | null | undefined): string {
 export function formatCostRange(
   cost: { low: number; high: number } | null | undefined
 ): string {
-  if (!cost) return 'Omitted (unmapped)';
+  if (!cost) return 'Not Calculated (unmapped)';
   return `${formatInr(cost.low)} – ${formatInr(cost.high)}`;
+}
+
+export function formatFileSize(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 export function formatTimestamp(iso: string | null | undefined): string {
@@ -39,15 +46,18 @@ export function formatTimestamp(iso: string | null | undefined): string {
 
 export function formatDocType(docType: string): string {
   const labels: Record<string, string> = {
+    report: 'Main DPR Report',
     tcs_schedule: 'TCS Schedule',
     tcs_drawing: 'TCS Drawing',
     schedule_a: 'Schedule A',
     schedule_b: 'Schedule B',
     schedule_c: 'Schedule C',
     schedule_d: 'Schedule D',
-    workbook: 'Cost Workbook',
-    report: 'DPR Report',
-    presentation: 'Presentation',
+    traffic_survey: 'Traffic Survey',
+    pavement_design: 'Pavement Design',
+    workbook: 'BOQ / Cost Workbook',
+    presentation: 'Presentation (PPTX)',
+    supporting_technical: 'Supporting Technical',
     unknown: 'Unclassified',
   };
   return labels[docType] || docType;
@@ -60,6 +70,20 @@ export function formatReviewStatus(status: string): string {
     rejected: 'Rejected',
     needs_correction: 'Needs Correction',
     commented: 'Commented',
+    further_verification_requested: 'Further Verification',
+    resolved: 'Resolved',
   };
   return labels[status] || status;
+}
+
+export function formatRealDataClassification(cls: string | null | undefined): string {
+  if (!cls) return 'Unclassified';
+  const labels: Record<string, string> = {
+    confirmed_discrepancy: 'Confirmed Discrepancy',
+    ambiguous: 'Ambiguous',
+    false_positive: 'False Positive',
+    consistent: 'Consistent',
+    unable_to_verify: 'Unable to Verify',
+  };
+  return labels[cls] || cls;
 }

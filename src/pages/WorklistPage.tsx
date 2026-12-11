@@ -356,6 +356,8 @@ export function WorklistPage({
           <option value="accepted">Accepted</option>
           <option value="rejected">Rejected</option>
           <option value="needs_correction">Needs Correction</option>
+          <option value="further_verification_requested">Further Verification</option>
+          <option value="resolved">Resolved</option>
           <option value="commented">Commented</option>
         </select>
 

@@ -340,16 +340,19 @@ export function buildFindingsStatusSeries(findings: FindingItem[]): StatusDatum[
     },
     {
       key: 'under_review',
-      name: 'Needs Correction / Commented',
+      name: 'Correction / Verification Req.',
       value: findings.filter(
-        (f) => f.status === 'needs_correction' || f.status === 'commented'
+        (f) =>
+          f.status === 'needs_correction' ||
+          f.status === 'commented' ||
+          f.status === 'further_verification_requested'
       ).length,
       color: '#16C7E8',
     },
     {
       key: 'accepted',
-      name: 'Accepted',
-      value: findings.filter((f) => f.status === 'accepted').length,
+      name: 'Accepted / Resolved',
+      value: findings.filter((f) => f.status === 'accepted' || f.status === 'resolved').length,
       color: '#10B981',
     },
     {

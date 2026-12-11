@@ -63,7 +63,7 @@ describe('Phase 2 — Inventory, classification, duplicate detection, and safe f
         { originalname: 'NH753B_TCS_Schedule.pdf', mimetype: 'application/pdf', buffer: tcsPdf, size: tcsPdf.length },
         { originalname: 'NH753B_Cost_Estimate.xlsx', mimetype: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: xlsxBuf, size: xlsxBuf.length },
         { originalname: 'broken.pdf', mimetype: 'application/pdf', buffer: corruptBuf, size: corruptBuf.length },
-        { originalname: 'notes.txt', mimetype: 'text/plain', buffer: unsupportedBuf, size: unsupportedBuf.length },
+        { originalname: 'payload.exe', mimetype: 'application/x-msdownload', buffer: unsupportedBuf, size: unsupportedBuf.length },
       ],
     });
 

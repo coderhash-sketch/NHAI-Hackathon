@@ -187,9 +187,9 @@ describe('HTTP Upload & Complete PDF Pipeline Integration', () => {
     expect(jsonLarge.results[0].document?.has_text_layer).toBe(true);
     expect(jsonLarge.results[0].document?.document_type).toBe('schedule_b');
 
-    // 3. Invalid non-PDF file returns structured JSON error (415)
+    // 3. Invalid non-document executable file returns structured JSON error (415)
     const fdInvalid = new FormData();
-    fdInvalid.append('files', new Blob(['plain text payload'], { type: 'text/plain' }), 'notes.txt');
+    fdInvalid.append('files', new Blob(['MZ binary payload'], { type: 'application/x-msdownload' }), 'installer.exe');
     const resInvalid = await fetch(`${baseUrl}/api/v1/projects/${testProjectId}/documents`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${authToken}` },

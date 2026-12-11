@@ -32,7 +32,7 @@ export function createAuthRouter(db: DatabaseSync): Router {
   // One-time admin password claim when ADMIN_PASSCODE env is unset and admin has no hash yet
   router.post('/auth/setup', (req, res, next) => {
     try {
-      const { password } = req.body as { password?: string };
+      const { password } = (req.body || {}) as { password?: string };
       if (!password || password.length < 8) {
         throw new AppError(422, 'VALIDATION_ERROR', 'Admin password must be at least 8 characters.');
       }
@@ -85,7 +85,7 @@ export function createAuthRouter(db: DatabaseSync): Router {
 
   router.post('/auth/login', (req, res, next) => {
     try {
-      const { email, password } = req.body as { email?: string; password?: string };
+      const { email, password } = (req.body || {}) as { email?: string; password?: string };
       if (!email || !password) {
         throw new AppError(400, 'INVALID_INPUT', 'Email and password are required.');
       }
@@ -148,7 +148,7 @@ export function createAuthRouter(db: DatabaseSync): Router {
       if (!config.demoMode) {
         throw new AppError(403, 'DEMO_DISABLED', 'Demo workspace sign-in is disabled.');
       }
-      const { role } = req.body as { role?: UserRole };
+      const { role } = (req.body || {}) as { role?: UserRole };
       const targetRole: UserRole = role === 'admin' || role === 'analyst' || role === 'reviewer' ? role : 'reviewer';
 
       const targetId =

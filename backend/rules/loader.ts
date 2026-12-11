@@ -3,9 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { load as parseYaml } from 'js-yaml';
 
+export type RuleCoverageStatus = 'automated' | 'partial' | 'manual' | 'unsupported';
+
 export interface RuleDefinition {
   id: string;
   version: number;
+  category: string;
+  coverage_status: RuleCoverageStatus;
   title: string;
   description: string;
   applies_to: string[];
@@ -39,6 +43,8 @@ interface RuleFileYaml {
   rules: Array<{
     id: string;
     version: number;
+    category?: string;
+    coverage_status?: RuleCoverageStatus;
     title: string;
     description: string;
     applies_to: string[];
@@ -68,9 +74,13 @@ export function loadRulePack(packName = 'nh753b'): LoadedRulePack {
     packHashBuilder.update(fileRaw);
     const parsed = parseYaml(fileRaw) as RuleFileYaml;
     for (const r of parsed.rules || []) {
+      const category = r.category || (r.id.match(/^R-([A-Z])/)?.[1] ?? 'A');
+      const coverageStatus: RuleCoverageStatus = r.coverage_status || 'automated';
       const ruleCanonical = JSON.stringify({
         id: r.id,
         version: r.version,
+        category,
+        coverage_status: coverageStatus,
         applies_to: r.applies_to,
         inputs: r.inputs,
         tolerance: r.tolerance ?? null,
@@ -81,6 +91,8 @@ export function loadRulePack(packName = 'nh753b'): LoadedRulePack {
       rules.push({
         id: r.id,
         version: r.version,
+        category,
+        coverage_status: coverageStatus,
         title: r.title,
         description: r.description,
         applies_to: r.applies_to,

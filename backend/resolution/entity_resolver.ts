@@ -33,7 +33,26 @@ export interface ResolvedEntityRecord {
   resolution_status: 'resolved' | 'ambiguous' | 'unresolved';
   match_confidence: string;
   schedule_ref: string | null;
+  sheet_role?: string | null;
 }
+
+const ALLOWED_ENTITY_KINDS = new Set([
+  'section',
+  'structure',
+  'service_road',
+  'slip_road',
+  'bridge',
+  'culvert',
+  'underpass',
+  'retaining_wall',
+  'junction',
+  'toll_plaza',
+  'boq_item',
+  'dpr_reference',
+  'workbook_sheet',
+  'measurement_item',
+  'cost_summary',
+]);
 
 function intervalOverlapRatio(aStart: number, aEnd: number, bStart: number, bEnd: number): number {
   const overlapStart = Math.max(aStart, bStart);
@@ -71,7 +90,6 @@ export function resolveProjectEntities(db: DatabaseSync, projectId: string): {
     `)
     .all(projectId) as unknown as FactRow[];
 
-  // Group facts by (document_id, row_seq or row_group)
   const groups = new Map<string, FactRow[]>();
   for (const f of factRows) {
     const meta = JSON.parse(f.normalisation_metadata || '{}') as Record<string, unknown>;
@@ -91,7 +109,6 @@ export function resolveProjectEntities(db: DatabaseSync, projectId: string): {
   let ambiguousCount = 0;
 
   withTransaction(db, () => {
-    // Clear prior derived entities/links before deterministic re-resolution
     db.prepare('UPDATE facts SET entity_id = NULL WHERE project_id = ?').run(projectId);
     db.prepare('DELETE FROM entity_links WHERE project_id = ?').run(projectId);
     db.prepare('DELETE FROM project_entities WHERE project_id = ?').run(projectId);
@@ -135,14 +152,45 @@ export function resolveProjectEntities(db: DatabaseSync, projectId: string): {
         continue;
       }
 
+      // Recap / cost summary items
+      if (docType === 'workbook' && (byParam.has('recap_total') || byParam.has('recap_component'))) {
+        const entityId = randomUUID();
+        const recapFact = byParam.get('recap_total') || byParam.get('recap_component')!;
+        const label = recapFact.value_text || 'Recap Summary';
+        insertEntity.run(entityId, projectId, 'cost_summary', label, null, null, null, null, '0.96', 'resolved', ts);
+        for (const gf of grpFacts) updateFactEntity.run(entityId, gf.id);
+        createdEntities.push({
+          id: entityId,
+          kind: 'cost_summary',
+          identifier: label,
+          start_chainage_m: null,
+          end_chainage_m: null,
+          display_start_chainage: null,
+          display_end_chainage: null,
+          document_id: sample.document_id,
+          document_type: docType,
+          resolution_status: 'resolved',
+          match_confidence: '0.96',
+          schedule_ref: null,
+          sheet_role: 'recap',
+        });
+        continue;
+      }
+
       const isBoq =
         docType === 'workbook' &&
-        (byParam.has('boq_item_code') || byParam.has('boq_description') || byParam.has('abstract_amount') || byParam.has('measurement_sum'));
+        (byParam.has('boq_item_code') ||
+          byParam.has('boq_description') ||
+          byParam.has('abstract_amount') ||
+          byParam.has('measurement_sum'));
 
       if (isBoq) {
         const entityId = randomUUID();
         const code = byParam.get('boq_item_code')?.value_text || (meta.item_code ? String(meta.item_code) : null);
-        const scheduleRef = meta.schedule_ref ? canonicalizeTcsIdentifier(String(meta.schedule_ref)) || String(meta.schedule_ref) : null;
+        const scheduleRef = meta.schedule_ref
+          ? canonicalizeTcsIdentifier(String(meta.schedule_ref)) || String(meta.schedule_ref)
+          : null;
+        const sheetRole = meta.sheet_role ? String(meta.sheet_role) : null;
         insertEntity.run(entityId, projectId, 'boq_item', code, null, null, null, null, '0.96', 'resolved', ts);
         for (const gf of grpFacts) updateFactEntity.run(entityId, gf.id);
         createdEntities.push({
@@ -158,13 +206,38 @@ export function resolveProjectEntities(db: DatabaseSync, projectId: string): {
           resolution_status: 'resolved',
           match_confidence: '0.96',
           schedule_ref: scheduleRef,
+          sheet_role: sheetRole,
+        });
+        continue;
+      }
+
+      // Cross-reference / IRC citation reference entities
+      if (byParam.has('cross_reference_pointer') || byParam.has('irc_code_reference')) {
+        const refFact = byParam.get('cross_reference_pointer') || byParam.get('irc_code_reference')!;
+        const entityId = randomUUID();
+        const refId = refFact.value_text || refFact.raw_text;
+        insertEntity.run(entityId, projectId, 'dpr_reference', refId, null, null, null, null, refFact.confidence, 'resolved', ts);
+        for (const gf of grpFacts) updateFactEntity.run(entityId, gf.id);
+        createdEntities.push({
+          id: entityId,
+          kind: 'dpr_reference',
+          identifier: refId,
+          start_chainage_m: null,
+          end_chainage_m: null,
+          display_start_chainage: null,
+          display_end_chainage: null,
+          document_id: sample.document_id,
+          document_type: docType,
+          resolution_status: 'resolved',
+          match_confidence: refFact.confidence,
+          schedule_ref: null,
         });
         continue;
       }
 
       const fromFact = byParam.get('from_chainage');
       const toFact = byParam.get('to_chainage');
-      const tcsFact = byParam.get('tcs_number') || byParam.get('drawing_tcs_tag');
+      const tcsFact = byParam.get('tcs_number') || byParam.get('drawing_tcs_tag') || byParam.get('structure_identifier');
       const secTypeFact = byParam.get('section_type');
 
       if (!fromFact && !toFact && !tcsFact) {
@@ -176,10 +249,7 @@ export function resolveProjectEntities(db: DatabaseSync, projectId: string): {
       const displayStart = startM !== null ? formatChainage(startM) : null;
       const displayEnd = endM !== null ? formatChainage(endM) : null;
       const rawKind = secTypeFact?.value_text || (meta.section_kind ? String(meta.section_kind) : 'section');
-      const kind =
-        rawKind === 'service_road' || rawKind === 'slip_road' || rawKind === 'section'
-          ? rawKind
-          : 'section';
+      const kind = ALLOWED_ENTITY_KINDS.has(rawKind) ? rawKind : 'section';
       const identifier = tcsFact?.value_text || null;
       const entityId = randomUUID();
 
@@ -214,7 +284,6 @@ export function resolveProjectEntities(db: DatabaseSync, projectId: string): {
       });
     }
 
-    // Link Schedule B <-> TCS Schedule entities (without auto-merging ambiguous ties!)
     const insertLink = db.prepare(`
       INSERT INTO entity_links (
         id, project_id, source_entity_id, target_entity_id, relation, match_confidence, rationale, created_at
@@ -229,6 +298,7 @@ export function resolveProjectEntities(db: DatabaseSync, projectId: string): {
     );
     const tcsEntities = createdEntities.filter((e) => e.document_type === 'tcs_schedule');
 
+    // 1. Schedule B <-> TCS Schedule ('same_as')
     for (const sb of schedBEntities) {
       if (sb.start_chainage_m === null || sb.end_chainage_m === null) continue;
 
@@ -305,9 +375,11 @@ export function resolveProjectEntities(db: DatabaseSync, projectId: string): {
       }
     }
 
-    // Link BOQ items to TCS/Schedule B entities via explicit schedule_ref or identifier
+    // 2. Link BOQ items to TCS/Schedule B entities ('measured_by')
     const boqEntities = createdEntities.filter((e) => e.kind === 'boq_item');
-    const roadEntities = createdEntities.filter((e) => e.kind !== 'boq_item');
+    const roadEntities = createdEntities.filter(
+      (e) => e.kind !== 'boq_item' && e.kind !== 'cost_summary' && e.kind !== 'dpr_reference'
+    );
     for (const boq of boqEntities) {
       if (!boq.schedule_ref) continue;
       for (const road of roadEntities) {
@@ -335,7 +407,45 @@ export function resolveProjectEntities(db: DatabaseSync, projectId: string): {
       }
     }
 
-    // Link Drawings to TCS Schedule entities by TCS tag
+    // 3. Link Abstract BOQ items <-> Measurement BOQ items ('quantifies') & Cost Summary Recap ('derived_from')
+    const abstractBoqs = boqEntities.filter((b) => b.sheet_role === 'abstract' && b.identifier);
+    const measurementBoqs = boqEntities.filter((b) => b.sheet_role === 'measurement' && b.identifier);
+    const recapEntities = createdEntities.filter((e) => e.kind === 'cost_summary');
+
+    for (const absBoq of abstractBoqs) {
+      for (const measBoq of measurementBoqs) {
+        if (absBoq.identifier === measBoq.identifier) {
+          insertLink.run(
+            randomUUID(),
+            projectId,
+            measBoq.id,
+            absBoq.id,
+            'quantifies',
+            '0.95',
+            JSON.stringify({ matched_on: 'boq_item_code', item_code: absBoq.identifier }),
+            ts
+          );
+          linkCount += 1;
+        }
+      }
+      for (const recap of recapEntities) {
+        if (recap.document_id === absBoq.document_id) {
+          insertLink.run(
+            randomUUID(),
+            projectId,
+            recap.id,
+            absBoq.id,
+            'derived_from',
+            '0.90',
+            JSON.stringify({ matched_on: 'workbook_recap_aggregation' }),
+            ts
+          );
+          linkCount += 1;
+        }
+      }
+    }
+
+    // 4. Link Drawings to TCS Schedule entities ('represented_in')
     const drawingEntities = createdEntities.filter((e) => e.document_type === 'tcs_drawing' && e.identifier);
     for (const drg of drawingEntities) {
       for (const tcs of tcsEntities) {
@@ -348,6 +458,27 @@ export function resolveProjectEntities(db: DatabaseSync, projectId: string): {
             'represented_in',
             '0.90',
             JSON.stringify({ matched_on: 'tcs_identifier', identifier: drg.identifier }),
+            ts
+          );
+          linkCount += 1;
+        }
+      }
+    }
+
+    // 5. Link DPR cross-references to matching entities ('references')
+    const refEntities = createdEntities.filter((e) => e.kind === 'dpr_reference' && e.identifier);
+    for (const ref of refEntities) {
+      const refUpper = ref.identifier!.toUpperCase();
+      for (const target of roadEntities) {
+        if (target.identifier && refUpper.includes(target.identifier.toUpperCase())) {
+          insertLink.run(
+            randomUUID(),
+            projectId,
+            ref.id,
+            target.id,
+            'references',
+            '0.88',
+            JSON.stringify({ matched_on: 'cross_reference_identifier', ref: ref.identifier }),
             ts
           );
           linkCount += 1;

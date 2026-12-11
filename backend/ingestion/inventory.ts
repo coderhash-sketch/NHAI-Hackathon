@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import crypto, { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -8,8 +8,38 @@ import { AppError } from '../core/errors.ts';
 import { resolveConfinedPath } from '../core/security.ts';
 import { nowIso, withTransaction } from '../db/client.ts';
 import { appendAuditEvent } from '../services/audit.ts';
-import { classifyDocument, type DocumentType } from './classify.ts';
+import { classifyDocumentWithConfidence, type DocumentType } from './classify.ts';
+import { parseAndPersistDrawingText } from './drawing_text.ts';
+import {
+  buildWorkbookFromTabularBuffer,
+  extractDocxTextLines,
+  extractReadableStringsFromBinary,
+  extractRtfTextLines,
+  isOle2CompoundBinary,
+  parseAndPersistPptxDocument,
+  parseAndPersistTabularWorkbookFile,
+  parseAndPersistTextBasedDocument,
+  type SupportedIngestionKind,
+} from './multi_format_parser.ts';
 import { openPdfDocument } from './pdf_loader.ts';
+import { parseAndPersistPdfDocument } from './pdf_parser.ts';
+import { extractPptxMetadata } from './pptx_parser.ts';
+
+export const ALLOWED_DOCUMENT_TYPES: readonly DocumentType[] = [
+  'report',
+  'traffic_survey',
+  'pavement_design',
+  'schedule_a',
+  'schedule_b',
+  'schedule_c',
+  'schedule_d',
+  'tcs_schedule',
+  'tcs_drawing',
+  'workbook',
+  'presentation',
+  'supporting_technical',
+  'unknown',
+];
 
 export interface UploadedFileInput {
   originalname: string;
@@ -75,7 +105,7 @@ async function probePdf(buffer: Buffer): Promise<PdfProbeResult> {
 
 async function probeXlsx(buffer: Buffer): Promise<{ sheetCount: number; sheetNames: string[] }> {
   if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
-    throw new Error('Invalid XLSX archive header');
+    throw new Error('Invalid XLSX/XLSM archive header');
   }
   const WorkbookCtor = ExcelJS.Workbook;
   const wb = new WorkbookCtor();
@@ -90,24 +120,92 @@ async function probeXlsx(buffer: Buffer): Promise<{ sheetCount: number; sheetNam
   };
 }
 
-function detectExtension(filename: string, mimeType: string): 'pdf' | 'xlsx' | 'pptx' | null {
+function detectExtension(filename: string, mimeType: string): SupportedIngestionKind | null {
   const lower = filename.toLowerCase();
-  if (lower.endsWith('.pdf') || mimeType === 'application/pdf' || mimeType === 'application/x-pdf') {
+  const mime = (mimeType || '').toLowerCase();
+
+  if (lower.endsWith('.pdf') || mime === 'application/pdf' || mime === 'application/x-pdf') {
     return 'pdf';
   }
   if (
     lower.endsWith('.xlsx') ||
-    mimeType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
   ) {
     return 'xlsx';
   }
   if (
+    lower.endsWith('.xlsm') ||
+    mime === 'application/vnd.ms-excel.sheet.macroenabled.12'
+  ) {
+    return 'xlsm';
+  }
+  if (lower.endsWith('.csv') || lower.endsWith('.tsv') || mime === 'text/csv' || mime === 'text/tab-separated-values') {
+    return 'csv';
+  }
+  if (lower.endsWith('.xls') || mime === 'application/vnd.ms-excel') {
+    return 'xls';
+  }
+  if (
     lower.endsWith('.pptx') ||
-    mimeType === 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+    lower.endsWith('.pptm') ||
+    mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ||
+    mime === 'application/vnd.ms-powerpoint.presentation.macroenabled.12'
   ) {
     return 'pptx';
   }
+  if (lower.endsWith('.ppt') || mime === 'application/vnd.ms-powerpoint') {
+    return 'ppt';
+  }
+  if (
+    lower.endsWith('.docx') ||
+    lower.endsWith('.docm') ||
+    mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+    mime === 'application/vnd.ms-word.document.macroenabled.12'
+  ) {
+    return 'docx';
+  }
+  if (lower.endsWith('.doc') || mime === 'application/msword') {
+    return 'doc';
+  }
+  if (lower.endsWith('.rtf') || mime === 'application/rtf' || mime === 'text/rtf') {
+    return 'rtf';
+  }
+  if (lower.endsWith('.txt') || lower.endsWith('.md') || mime === 'text/plain' || mime === 'text/markdown') {
+    return 'txt';
+  }
   return null;
+}
+
+function resolveNormalizedMime(kind: SupportedIngestionKind, filename: string): string {
+  const lower = filename.toLowerCase();
+  switch (kind) {
+    case 'pdf':
+      return 'application/pdf';
+    case 'xlsx':
+      return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    case 'xlsm':
+      return 'application/vnd.ms-excel.sheet.macroEnabled.12';
+    case 'xls':
+      return 'application/vnd.ms-excel';
+    case 'csv':
+      return lower.endsWith('.tsv') ? 'text/tab-separated-values' : 'text/csv';
+    case 'pptx':
+      return lower.endsWith('.pptm')
+        ? 'application/vnd.ms-powerpoint.presentation.macroEnabled.12'
+        : 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+    case 'ppt':
+      return 'application/vnd.ms-powerpoint';
+    case 'docx':
+      return lower.endsWith('.docm')
+        ? 'application/vnd.ms-word.document.macroEnabled.12'
+        : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    case 'doc':
+      return 'application/msword';
+    case 'rtf':
+      return 'application/rtf';
+    case 'txt':
+      return lower.endsWith('.md') ? 'text/markdown' : 'text/plain';
+  }
 }
 
 export async function ingestUploadedFiles(
@@ -129,6 +227,7 @@ export async function ingestUploadedFiles(
   const results: InventoryItemResult[] = [];
 
   for (const file of params.files) {
+    const t0 = Date.now();
     if (!file.buffer || file.size === 0) {
       results.push({
         status: 'rejected',
@@ -154,7 +253,8 @@ export async function ingestUploadedFiles(
         filename: file.originalname,
         error: {
           code: 'UNSUPPORTED_FILE_TYPE',
-          message: 'Only PDF, XLSX, and PPTX files are supported.',
+          message:
+            'Unsupported file format. Supported: PDF, Excel (.xlsx/.xlsm/.xls), CSV/TSV, PowerPoint (.pptx/.pptm/.ppt), Word (.docx/.docm/.doc), RTF, and TXT/MD.',
         },
       });
       continue;
@@ -181,7 +281,9 @@ export async function ingestUploadedFiles(
     let hasTextLayer: boolean | null = null;
     let sampleText = '';
     let sheetNames: string[] = [];
-    let parseStatus: 'queued' | 'partial' | 'failed' = 'queued';
+    let slideTitles: string[] = [];
+    let parseStatus: 'queued' | 'partial' | 'failed' | 'requires_manual_review' = 'queued';
+    let errorDetails: string | null = null;
 
     try {
       if (kind === 'pdf') {
@@ -190,16 +292,120 @@ export async function ingestUploadedFiles(
         hasTextLayer = probe.hasTextLayer;
         sampleText = probe.sampleText;
         parseStatus = probe.hasTextLayer ? 'queued' : 'partial';
-      } else if (kind === 'xlsx') {
+        if (!probe.hasTextLayer) {
+          errorDetails = 'PDF lacks an embedded text layer; OCR is disabled by default and manual review is recommended.';
+        }
+      } else if (kind === 'xlsx' || kind === 'xlsm') {
         const probe = await probeXlsx(file.buffer);
         sheetCount = probe.sheetCount;
         sheetNames = probe.sheetNames;
         parseStatus = 'queued';
-      } else if (kind === 'pptx') {
-        if (file.buffer.length < 4 || file.buffer[0] !== 0x50 || file.buffer[1] !== 0x4b) {
-          throw new Error('Invalid PPTX archive header');
+      } else if (kind === 'csv' || kind === 'xls') {
+        const built = await buildWorkbookFromTabularBuffer(file.buffer, kind, file.originalname);
+        if (built.isBinaryLegacyXls) {
+          const legacyLines = extractReadableStringsFromBinary(file.buffer);
+          sheetCount = 1;
+          sampleText = legacyLines.slice(0, 60).join(' ').slice(0, 3000);
+          hasTextLayer = legacyLines.length > 0;
+          parseStatus = 'partial';
+          errorDetails =
+            'Legacy binary .xls file inventoried via text-run extraction; convert to .xlsx or .csv for full cell and formula validation.';
+        } else {
+          sheetNames = built.workbook.worksheets.map((ws) => ws.name);
+          sheetCount = Math.max(1, sheetNames.length);
+          const firstSheet = built.workbook.worksheets[0];
+          const sampleRows: string[] = [];
+          firstSheet?.eachRow({ includeEmpty: false }, (row, rowNum) => {
+            if (rowNum <= 15) {
+              sampleRows.push(row.values ? (Array.isArray(row.values) ? row.values.slice(1).join(' ') : '') : '');
+            }
+          });
+          sampleText = sampleRows.join(' ').slice(0, 2500);
+          parseStatus = 'queued';
         }
-        parseStatus = 'partial';
+      } else if (kind === 'pptx') {
+        const pptxMeta = extractPptxMetadata(file.buffer);
+        pageCount = pptxMeta.slideCount;
+        slideTitles = pptxMeta.slideTitles.map((s) => s.title);
+        sampleText = pptxMeta.slideLines
+          .flatMap((s) => s.lines)
+          .slice(0, 80)
+          .join(' ')
+          .slice(0, 3000);
+        hasTextLayer = sampleText.length > 0;
+        parseStatus = 'queued';
+      } else if (kind === 'ppt') {
+        if (file.buffer.length >= 4 && file.buffer[0] === 0x50 && file.buffer[1] === 0x4b) {
+          const pptxMeta = extractPptxMetadata(file.buffer);
+          pageCount = pptxMeta.slideCount;
+          slideTitles = pptxMeta.slideTitles.map((s) => s.title);
+          sampleText = pptxMeta.slideLines
+            .flatMap((s) => s.lines)
+            .slice(0, 80)
+            .join(' ')
+            .slice(0, 3000);
+          hasTextLayer = sampleText.length > 0;
+          parseStatus = 'queued';
+        } else if (isOle2CompoundBinary(file.buffer)) {
+          const legacyLines = extractReadableStringsFromBinary(file.buffer);
+          pageCount = Math.max(1, Math.ceil(legacyLines.length / 25));
+          hasTextLayer = legacyLines.length > 0;
+          sampleText = legacyLines.slice(0, 60).join(' ').slice(0, 3000);
+          parseStatus = 'partial';
+          errorDetails =
+            'Legacy binary .ppt deck parsed via text-run extraction; convert to .pptx or .pdf for slide-level provenance.';
+        } else {
+          throw new Error('Invalid PowerPoint .ppt file header');
+        }
+      } else if (kind === 'docx') {
+        const lines = extractDocxTextLines(file.buffer);
+        pageCount = Math.max(1, Math.ceil(lines.length / 42));
+        hasTextLayer = lines.length > 0;
+        sampleText = lines.slice(0, 60).join(' ').slice(0, 3000);
+        parseStatus = lines.length > 0 ? 'queued' : 'partial';
+      } else if (kind === 'doc') {
+        if (file.buffer.length >= 4 && file.buffer[0] === 0x50 && file.buffer[1] === 0x4b) {
+          const lines = extractDocxTextLines(file.buffer);
+          pageCount = Math.max(1, Math.ceil(lines.length / 42));
+          hasTextLayer = lines.length > 0;
+          sampleText = lines.slice(0, 60).join(' ').slice(0, 3000);
+          parseStatus = lines.length > 0 ? 'queued' : 'partial';
+        } else if (file.buffer.subarray(0, 16).toString('ascii').startsWith('{\\rtf')) {
+          const lines = extractRtfTextLines(file.buffer);
+          pageCount = Math.max(1, Math.ceil(lines.length / 42));
+          hasTextLayer = lines.length > 0;
+          sampleText = lines.slice(0, 60).join(' ').slice(0, 3000);
+          parseStatus = lines.length > 0 ? 'queued' : 'partial';
+        } else if (isOle2CompoundBinary(file.buffer)) {
+          const lines = extractReadableStringsFromBinary(file.buffer);
+          pageCount = Math.max(1, Math.ceil(lines.length / 42));
+          hasTextLayer = lines.length > 0;
+          sampleText = lines.slice(0, 60).join(' ').slice(0, 3000);
+          parseStatus = 'partial';
+          errorDetails =
+            'Legacy binary .doc file parsed via text-run extraction; convert to .docx or .pdf for full structural provenance.';
+        } else {
+          throw new Error('Invalid Word .doc file header');
+        }
+      } else if (kind === 'rtf') {
+        if (!file.buffer.subarray(0, 32).toString('ascii').includes('{\\rtf')) {
+          throw new Error('Invalid RTF header');
+        }
+        const lines = extractRtfTextLines(file.buffer);
+        pageCount = Math.max(1, Math.ceil(lines.length / 42));
+        hasTextLayer = lines.length > 0;
+        sampleText = lines.slice(0, 60).join(' ').slice(0, 3000);
+        parseStatus = lines.length > 0 ? 'queued' : 'partial';
+      } else if (kind === 'txt') {
+        const lines = file.buffer
+          .toString('utf8')
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        pageCount = Math.max(1, Math.ceil(lines.length / 42));
+        hasTextLayer = lines.length > 0;
+        sampleText = lines.slice(0, 60).join(' ').slice(0, 3000);
+        parseStatus = lines.length > 0 ? 'queued' : 'partial';
       }
     } catch (err) {
       results.push({
@@ -213,33 +419,41 @@ export async function ingestUploadedFiles(
       continue;
     }
 
-    const docType: DocumentType = classifyDocument({
+    const classification = classifyDocumentWithConfidence({
       filename: file.originalname,
       mimeType: file.mimetype,
       sampleText,
       sheetNames,
+      slideTitles,
     });
 
+    const docType: DocumentType = classification.documentType;
+    if (classification.manualClassificationRequired && parseStatus === 'queued') {
+      // Keep parseStatus 'queued' so pipeline still attempts extraction, while flagging manual_classification_required = 1
+      errorDetails =
+        errorDetails ||
+        `Low classification confidence (${Math.round(classification.confidence * 100)}%); confirm document type manually.`;
+    }
+
+    const probeDurationMs = Date.now() - t0;
     const docId = crypto.randomUUID();
-    const ext = `.${kind}`;
-    const storageKey = `${params.projectId}_${docId}${ext}`;
+    const rawExt = path.extname(file.originalname).toLowerCase();
+    const safeExt = /^\.[a-z0-9]{2,6}$/.test(rawExt) ? rawExt : `.${kind}`;
+    const storageKey = `${params.projectId}_${docId}${safeExt}`;
     const targetPath = resolveConfinedPath(uploadRoot, storageKey);
     fs.writeFileSync(targetPath, file.buffer);
 
-    const normalizedMime =
-      kind === 'pdf'
-        ? 'application/pdf'
-        : kind === 'xlsx'
-          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-          : 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+    const normalizedMime = resolveNormalizedMime(kind, file.originalname);
 
     const ts = nowIso();
     withTransaction(db, () => {
       db.prepare(`
         INSERT INTO documents (
           id, project_id, filename, storage_key, document_type, version_tag, sha256,
-          mime_type, page_count, sheet_count, has_text_layer, parse_status, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          mime_type, file_size_bytes, page_count, sheet_count, has_text_layer,
+          classification_confidence, manual_classification_required, processing_duration_ms,
+          error_details, parse_status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         docId,
         params.projectId,
@@ -249,9 +463,14 @@ export async function ingestUploadedFiles(
         params.versionTag || null,
         sha256,
         normalizedMime,
+        file.size,
         pageCount,
         sheetCount,
         hasTextLayer === null ? null : hasTextLayer ? 1 : 0,
+        String(classification.confidence),
+        classification.manualClassificationRequired ? 1 : 0,
+        probeDurationMs,
+        errorDetails,
         parseStatus,
         ts
       );
@@ -270,6 +489,9 @@ export async function ingestUploadedFiles(
         payload: {
           filename: path.basename(file.originalname),
           document_type: docType,
+          classification_confidence: classification.confidence,
+          manual_classification_required: classification.manualClassificationRequired,
+          file_size_bytes: file.size,
           sha256_prefix: sha256.slice(0, 12),
         },
       });
@@ -290,6 +512,234 @@ export async function ingestUploadedFiles(
   return { results, warnings };
 }
 
+export function updateDocumentClassification(
+  db: DatabaseSync,
+  params: {
+    documentId: string;
+    actorUserId: string;
+    documentType: string;
+    versionTag?: string | null;
+  }
+) {
+  if (!ALLOWED_DOCUMENT_TYPES.includes(params.documentType as DocumentType)) {
+    throw new AppError(400, 'INVALID_DOCUMENT_TYPE', `Unsupported document_type "${params.documentType}".`);
+  }
+
+  const existing = getAuthorizedDocumentRecord(db, params.documentId);
+  const projectId = String(existing.project_id);
+  const previousType = String(existing.document_type);
+  const ts = nowIso();
+
+  withTransaction(db, () => {
+    if (params.versionTag !== undefined) {
+      db.prepare(`
+        UPDATE documents
+        SET document_type = ?, version_tag = ?, classification_confidence = '1.00', manual_classification_required = 0
+        WHERE id = ?
+      `).run(params.documentType, params.versionTag, params.documentId);
+    } else {
+      db.prepare(`
+        UPDATE documents
+        SET document_type = ?, classification_confidence = '1.00', manual_classification_required = 0
+        WHERE id = ?
+      `).run(params.documentType, params.documentId);
+    }
+
+    appendAuditEvent(db, {
+      projectId,
+      actorUserId: params.actorUserId,
+      eventType: 'document.classification_updated',
+      objectType: 'document',
+      objectId: params.documentId,
+      payload: {
+        previous_type: previousType,
+        new_type: params.documentType,
+        version_tag: params.versionTag !== undefined ? params.versionTag : existing.version_tag ?? null,
+        updated_at: ts,
+      },
+    });
+  });
+
+  const updated = getAuthorizedDocumentRecord(db, params.documentId);
+  return formatDocumentRow(updated);
+}
+
+export async function parseStoredDocumentFacts(
+  db: DatabaseSync,
+  params: {
+    projectId: string;
+    documentId: string;
+    filename: string;
+    documentType: string;
+    mimeType: string;
+    filePath: string;
+  }
+): Promise<{ factCount: number; parseStatus: 'parsed' | 'partial'; durationMs: number; note?: string | null }> {
+  const lower = params.filename.toLowerCase();
+  const mime = params.mimeType.toLowerCase();
+
+  if (
+    lower.endsWith('.xlsx') ||
+    lower.endsWith('.xlsm') ||
+    lower.endsWith('.xls') ||
+    lower.endsWith('.csv') ||
+    lower.endsWith('.tsv') ||
+    mime.includes('spreadsheetml') ||
+    mime === 'application/vnd.ms-excel' ||
+    mime === 'application/vnd.ms-excel.sheet.macroenabled.12' ||
+    mime === 'text/csv' ||
+    mime === 'text/tab-separated-values'
+  ) {
+    return parseAndPersistTabularWorkbookFile(db, {
+      projectId: params.projectId,
+      documentId: params.documentId,
+      filePath: params.filePath,
+      filename: params.filename,
+      mimeType: params.mimeType,
+    });
+  }
+
+  if (
+    lower.endsWith('.pptx') ||
+    lower.endsWith('.pptm') ||
+    mime.includes('presentationml') ||
+    mime === 'application/vnd.ms-powerpoint.presentation.macroenabled.12'
+  ) {
+    return parseAndPersistPptxDocument(db, {
+      projectId: params.projectId,
+      documentId: params.documentId,
+      documentType: params.documentType,
+      filePath: params.filePath,
+    });
+  }
+
+  if (lower.endsWith('.ppt') || mime === 'application/vnd.ms-powerpoint') {
+    const header = fs.readFileSync(params.filePath).subarray(0, 4);
+    if (header.length >= 2 && header[0] === 0x50 && header[1] === 0x4b) {
+      return parseAndPersistPptxDocument(db, {
+        projectId: params.projectId,
+        documentId: params.documentId,
+        documentType: params.documentType,
+        filePath: params.filePath,
+      });
+    }
+    return parseAndPersistTextBasedDocument(db, {
+      projectId: params.projectId,
+      documentId: params.documentId,
+      documentType: params.documentType,
+      filePath: params.filePath,
+      mimeType: params.mimeType,
+      filename: params.filename,
+    });
+  }
+
+  if (
+    lower.endsWith('.docx') ||
+    lower.endsWith('.docm') ||
+    lower.endsWith('.doc') ||
+    lower.endsWith('.rtf') ||
+    lower.endsWith('.txt') ||
+    lower.endsWith('.md') ||
+    mime.includes('wordprocessingml') ||
+    mime === 'application/vnd.ms-word.document.macroenabled.12' ||
+    mime === 'application/msword' ||
+    mime === 'application/rtf' ||
+    mime === 'text/rtf' ||
+    mime.startsWith('text/plain') ||
+    mime === 'text/markdown'
+  ) {
+    return parseAndPersistTextBasedDocument(db, {
+      projectId: params.projectId,
+      documentId: params.documentId,
+      documentType: params.documentType,
+      filePath: params.filePath,
+      mimeType: params.mimeType,
+      filename: params.filename,
+    });
+  }
+
+  if (params.documentType === 'tcs_drawing' && (mime === 'application/pdf' || lower.endsWith('.pdf'))) {
+    const t0 = Date.now();
+    const out = await parseAndPersistDrawingText(db, {
+      projectId: params.projectId,
+      documentId: params.documentId,
+      filePath: params.filePath,
+    });
+    return {
+      factCount: out.factCount,
+      parseStatus: out.parseStatus,
+      durationMs: Date.now() - t0,
+    };
+  }
+
+  if (mime === 'application/pdf' || lower.endsWith('.pdf')) {
+    return parseAndPersistPdfDocument(db, {
+      projectId: params.projectId,
+      documentId: params.documentId,
+      documentType: params.documentType,
+      filePath: params.filePath,
+    });
+  }
+
+  throw new AppError(400, 'UNSUPPORTED_REPROCESS_MIME', `Cannot parse mime type ${params.mimeType}`);
+}
+
+export async function reprocessSingleDocument(
+  db: DatabaseSync,
+  params: {
+    documentId: string;
+    actorUserId: string;
+    uploadDir?: string;
+  }
+) {
+  const doc = getAuthorizedDocumentRecord(db, params.documentId);
+  const projectId = String(doc.project_id);
+  const uploadRoot = params.uploadDir || config.uploadDir;
+  const filePath = resolveConfinedPath(uploadRoot, String(doc.storage_key));
+
+  if (!fs.existsSync(filePath)) {
+    throw new AppError(404, 'SOURCE_FILE_MISSING', 'Stored source file could not be found for reprocessing.');
+  }
+
+  db.prepare(`UPDATE documents SET parse_status = 'parsing', error_details = NULL WHERE id = ?`).run(
+    params.documentId
+  );
+
+  try {
+    db.prepare('DELETE FROM facts WHERE document_id = ?').run(params.documentId);
+    db.prepare('DELETE FROM source_locations WHERE document_id = ?').run(params.documentId);
+
+    const mime = String(doc.mime_type);
+    const docType = String(doc.document_type);
+    await parseStoredDocumentFacts(db, {
+      projectId,
+      documentId: params.documentId,
+      filename: String(doc.filename),
+      documentType: docType,
+      mimeType: mime,
+      filePath,
+    });
+
+    appendAuditEvent(db, {
+      projectId,
+      actorUserId: params.actorUserId,
+      eventType: 'document.reprocessed',
+      objectType: 'document',
+      objectId: params.documentId,
+      payload: { filename: doc.filename, document_type: docType },
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Reprocess failed';
+    db.prepare(`UPDATE documents SET parse_status = 'failed', error_details = ? WHERE id = ?`).run(
+      msg,
+      params.documentId
+    );
+    throw err;
+  }
+
+  return formatDocumentRow(getAuthorizedDocumentRecord(db, params.documentId));
+}
+
 export function listProjectDocuments(db: DatabaseSync, projectId: string) {
   const rows = db
     .prepare('SELECT * FROM documents WHERE project_id = ? ORDER BY created_at DESC')
@@ -303,25 +753,35 @@ export function listProjectDocuments(db: DatabaseSync, projectId: string) {
 
 export function computePackageWarnings(db: DatabaseSync, projectId: string): string[] {
   const docs = db
-    .prepare('SELECT document_type, has_text_layer, filename FROM documents WHERE project_id = ?')
-    .all(projectId) as Array<{ document_type: string; has_text_layer: number | null; filename: string }>;
+    .prepare(
+      'SELECT document_type, has_text_layer, filename, manual_classification_required FROM documents WHERE project_id = ?'
+    )
+    .all(projectId) as Array<{
+    document_type: string;
+    has_text_layer: number | null;
+    filename: string;
+    manual_classification_required: number;
+  }>;
 
   if (docs.length === 0) return [];
 
   const types = new Set(docs.map((d) => d.document_type));
   const warnings: string[] = [];
   if (!types.has('tcs_schedule')) {
-    warnings.push('No TCS Schedule PDF detected yet; R-A and R-B checks may report insufficient evidence.');
+    warnings.push('No TCS Schedule document detected yet; R-A and R-B checks may report insufficient evidence.');
   }
   if (!types.has('schedule_b')) {
-    warnings.push('No Schedule B PDF detected yet; cross-schedule reconciliation (R-B01..R-B03) will abstain.');
+    warnings.push('No Schedule B document detected yet; cross-schedule reconciliation (R-B01..R-B03) will abstain.');
   }
   if (!types.has('workbook')) {
-    warnings.push('No Cost Estimate Workbook (.xlsx) detected yet; R-C checks and indicative cost-at-risk will be omitted.');
+    warnings.push('No Cost Estimate Workbook (.xlsx/.xlsm/.xls/.csv) detected yet; R-C checks and indicative cost-at-risk will be omitted.');
   }
   for (const d of docs) {
     if (d.has_text_layer === 0) {
       warnings.push(`"${d.filename}" appears to lack an embedded text layer; manual verification may be required.`);
+    }
+    if (d.manual_classification_required === 1 || d.document_type === 'unknown') {
+      warnings.push(`"${d.filename}" requires manual document type confirmation.`);
     }
   }
   return warnings;
@@ -358,6 +818,12 @@ export function formatSourceLocationRow(row: Record<string, unknown>) {
     bbox_y0: row.bbox_y0 !== null && row.bbox_y0 !== undefined ? Number(row.bbox_y0) : null,
     bbox_x1: row.bbox_x1 !== null && row.bbox_x1 !== undefined ? Number(row.bbox_x1) : null,
     bbox_y1: row.bbox_y1 !== null && row.bbox_y1 !== undefined ? Number(row.bbox_y1) : null,
+    table_id: row.table_id ?? null,
+    row_index: row.row_index !== null && row.row_index !== undefined ? Number(row.row_index) : null,
+    col_index: row.col_index !== null && row.col_index !== undefined ? Number(row.col_index) : null,
+    formula_text: row.formula_text ?? null,
+    number_format: row.number_format ?? null,
+    merged_range: row.merged_range ?? null,
     locator_text: row.locator_text ?? null,
     created_at: row.created_at,
   };
@@ -374,9 +840,23 @@ export function formatDocumentRow(row: Record<string, unknown>) {
     sha256: row.sha256,
     sha256_suffix: String(row.sha256 || '').slice(-12),
     mime_type: row.mime_type,
+    file_size_bytes:
+      row.file_size_bytes !== null && row.file_size_bytes !== undefined
+        ? Number(row.file_size_bytes)
+        : null,
     page_count: row.page_count ?? null,
     sheet_count: row.sheet_count ?? null,
     has_text_layer: row.has_text_layer === null ? null : Boolean(row.has_text_layer),
+    classification_confidence:
+      row.classification_confidence !== null && row.classification_confidence !== undefined
+        ? Number(row.classification_confidence)
+        : null,
+    manual_classification_required: Boolean(row.manual_classification_required),
+    processing_duration_ms:
+      row.processing_duration_ms !== null && row.processing_duration_ms !== undefined
+        ? Number(row.processing_duration_ms)
+        : null,
+    error_details: row.error_details ?? null,
     parse_status: row.parse_status,
     created_at: row.created_at,
   };

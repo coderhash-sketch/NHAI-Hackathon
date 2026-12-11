@@ -1,6 +1,8 @@
 rules:
   - id: R-B01
     version: 1
+    category: B
+    coverage_status: automated
     title: "Service-road chainage and TCS reference reconcile between Schedule B and TCS Schedule"
     description: "Compares service-road chainage boundaries, length, and TCS identifier between Schedule B and the TCS Schedule."
     applies_to:
@@ -21,6 +23,8 @@ rules:
 
   - id: R-B02
     version: 1
+    category: B
+    coverage_status: automated
     title: "Slip-road chainage and TCS reference reconcile between Schedule B and TCS Schedule"
     description: "Compares slip-road chainage boundaries, length, and TCS identifier between Schedule B and the TCS Schedule."
     applies_to:
@@ -41,6 +45,8 @@ rules:
 
   - id: R-B03
     version: 1
+    category: B
+    coverage_status: automated
     title: "Schedule B LHS/RHS row totals and summary table totals reconcile"
     description: "Verifies that individual LHS/RHS row lengths sum to the stated table or section total within Schedule B."
     applies_to:
@@ -62,6 +68,8 @@ rules:
 
   - id: R-B04
     version: 1
+    category: B
+    coverage_status: partial
     title: "Carriageway width plausibility against stated section type"
     description: "Checks extracted width against explicitly supplied section-type width specifications; abstains for manual verification if no reference width spec is extracted."
     applies_to:

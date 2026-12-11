@@ -4,9 +4,17 @@ import type { DatabaseSync } from 'node:sqlite';
 import { config } from '../../core/config.ts';
 import { AppError } from '../../core/errors.ts';
 import { resolveConfinedPath } from '../../core/security.ts';
-import { generateExportArtifact, getExportRecord } from '../../services/report.ts';
+import {
+  generateEvaluationExportArtifact,
+  generateExportArtifact,
+  getExportRecord,
+} from '../../services/report.ts';
 import { loadRulePack } from '../../rules/loader.ts';
-import { getLatestEvaluation, runFullEvaluationBenchmark } from '../../evaluation/metrics.ts';
+import {
+  getEvaluationHistory,
+  getLatestEvaluation,
+  runFullEvaluationBenchmark,
+} from '../../evaluation/metrics.ts';
 import { requireAuth, requireProjectAccess, type AuthedRequest } from '../middleware/auth.ts';
 
 export function createExportsAndMetaRouter(db: DatabaseSync): Router {
@@ -89,6 +97,31 @@ export function createExportsAndMetaRouter(db: DatabaseSync): Router {
       requireProjectAccess(db, req.params.projectId, req.user!, 'view_project');
       const data = getLatestEvaluation(db, req.params.projectId);
       res.json(data);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/projects/:projectId/evaluation/history', auth, (req: AuthedRequest, res, next) => {
+    try {
+      requireProjectAccess(db, req.params.projectId, req.user!, 'view_project');
+      res.json(getEvaluationHistory(db, req.params.projectId));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/projects/:projectId/evaluation/export', auth, async (req: AuthedRequest, res, next) => {
+    try {
+      requireProjectAccess(db, req.params.projectId, req.user!, 'export_report');
+      const { format } = (req.body || {}) as { format?: 'pdf' | 'csv' };
+      const fmt = format === 'csv' ? 'csv' : 'pdf';
+      const created = await generateEvaluationExportArtifact(db, {
+        projectId: req.params.projectId,
+        actorUserId: req.user!.id,
+        format: fmt,
+      });
+      res.status(201).json(created);
     } catch (err) {
       next(err);
     }

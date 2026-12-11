@@ -6,10 +6,11 @@ import { config } from '../core/config.ts';
 import { AppError } from '../core/errors.ts';
 import { resolveConfinedPath } from '../core/security.ts';
 import { nowIso, withTransaction } from '../db/client.ts';
+import { getLatestEvaluation } from '../evaluation/metrics.ts';
 import { appendAuditEvent } from './audit.ts';
 import { listNeedsHumanQueue, listProjectFindings, resolveActiveRunId } from './findings.ts';
-import { getProjectDetail } from './projects.ts';
 import { getRunDetail } from './pipeline.ts';
+import { getProjectDetail } from './projects.ts';
 
 function csvEscape(v: unknown): string {
   const s = v === null || v === undefined ? '' : String(v);
@@ -52,12 +53,19 @@ export async function generateExportArtifact(
   const filename = `${project.project_code}_assurance_report_${runId.slice(0, 8)}.${params.format}`;
 
   const severityCounts = { critical: 0, major: 0, minor: 0, advisory: 0 };
-  const statusCounts = { pending_review: 0, accepted: 0, rejected: 0, needs_correction: 0, commented: 0 };
+  const statusCounts: Record<string, number> = {
+    pending_review: 0,
+    accepted: 0,
+    rejected: 0,
+    needs_correction: 0,
+    commented: 0,
+    further_verification_requested: 0,
+    resolved: 0,
+  };
   for (const f of findings) {
     severityCounts[f.severity as keyof typeof severityCounts] =
       (severityCounts[f.severity as keyof typeof severityCounts] || 0) + 1;
-    statusCounts[f.status as keyof typeof statusCounts] =
-      (statusCounts[f.status as keyof typeof statusCounts] || 0) + 1;
+    statusCounts[String(f.status)] = (statusCounts[String(f.status)] || 0) + 1;
   }
 
   if (params.format === 'json') {
@@ -89,12 +97,15 @@ export async function generateExportArtifact(
       'rule_id',
       'severity',
       'review_status',
+      'real_data_classification',
       'origin_label',
       'title',
       'chainage_start_m',
       'chainage_end_m',
+      'cost_calculation_status',
       'cost_low_inr',
       'cost_high_inr',
+      'cost_formula_or_reason',
       'evidence_locators',
       'suggested_action',
     ];
@@ -111,18 +122,24 @@ export async function generateExportArtifact(
             : `${l.document_filename}:p${l.page_number}`
         )
         .join(' | ');
+      const costRec = f.cost_record as
+        | { calculation_status?: string; formula?: string | null; not_calculated_reason?: string | null }
+        | undefined;
       lines.push(
         [
           f.id,
           f.rule_id,
           f.severity,
           f.status,
+          f.real_data_classification ?? '',
           originLabel,
           f.title,
           f.chainage_start_m,
           f.chainage_end_m,
+          costRec?.calculation_status ?? (f.cost_low !== null ? 'calculated' : 'not_calculated'),
           f.cost_low,
           f.cost_high,
+          costRec?.formula || costRec?.not_calculated_reason || f.cost_method || '',
           locStr,
           f.suggested_action,
         ]
@@ -132,7 +149,6 @@ export async function generateExportArtifact(
     }
     fs.writeFileSync(targetPath, lines.join('\n'), 'utf8');
   } else {
-    // PDF appraisal report via PDFKit
     await new Promise<void>((resolve, reject) => {
       const doc = new PDFDocument({ size: 'A4', margin: 42 });
       const stream = fs.createWriteStream(targetPath);
@@ -145,7 +161,7 @@ export async function generateExportArtifact(
         .fillColor('#475569')
         .text(`Project: ${project.name} (${project.project_code}) | Run ID: ${runId}`);
       doc.text(
-        `Rule Pack: v${run?.rule_pack_version ?? '1.0.0'} | Hash: ${String(run?.rule_pack_hash ?? '').slice(0, 16)}`
+        `Rule Pack: v${run?.rule_pack_version ?? '1.1.0'} | Hash: ${String(run?.rule_pack_hash ?? '').slice(0, 16)}`
       );
       doc.text(`Generated: ${nowIso()}`);
       doc.moveDown(0.6);
@@ -166,7 +182,7 @@ export async function generateExportArtifact(
           `By Severity — Critical: ${severityCounts.critical} | Major: ${severityCounts.major} | Minor: ${severityCounts.minor} | Advisory: ${severityCounts.advisory}`
         );
       doc.text(
-        `By Officer Review Status — Pending Review: ${statusCounts.pending_review} | Accepted: ${statusCounts.accepted} | Rejected: ${statusCounts.rejected} | Needs Correction: ${statusCounts.needs_correction} | Commented: ${statusCounts.commented}`
+        `By Officer Status — Pending: ${statusCounts.pending_review} | Accepted: ${statusCounts.accepted} | Rejected: ${statusCounts.rejected} | Needs Correction: ${statusCounts.needs_correction} | Further Verification: ${statusCounts.further_verification_requested} | Resolved: ${statusCounts.resolved}`
       );
       doc.moveDown(0.8);
 
@@ -197,7 +213,10 @@ export async function generateExportArtifact(
               .fillColor('#334155')
               .text(`   Indicative Cost-at-Risk: INR ${f.cost_low} – ${f.cost_high} (${f.cost_method})`);
           } else {
-            doc.fontSize(8.5).fillColor('#64748B').text('   Indicative Cost-at-Risk: Omitted (no mapped workbook rate)');
+            doc
+              .fontSize(8.5)
+              .fillColor('#64748B')
+              .text('   Indicative Cost-at-Risk: Not Calculated (Insufficient quantity/rate mapping)');
           }
           const locDesc = f.evidence_locations
             .map((l) =>
@@ -231,8 +250,8 @@ export async function generateExportArtifact(
   const ts = nowIso();
   withTransaction(db, () => {
     db.prepare(`
-      INSERT INTO exports (id, project_id, run_id, created_by_user_id, format, include_needs_human, storage_key, filename, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO exports (id, project_id, run_id, created_by_user_id, format, report_kind, include_needs_human, storage_key, filename, created_at)
+      VALUES (?, ?, ?, ?, ?, 'appraisal', ?, ?, ?, ?)
     `).run(
       exportId,
       params.projectId,
@@ -252,6 +271,144 @@ export async function generateExportArtifact(
       objectType: 'export',
       objectId: exportId,
       payload: { format: params.format, run_id: runId, include_needs_human: params.includeNeedsHuman },
+    });
+  });
+
+  return {
+    export_id: exportId,
+    filename,
+    format: params.format,
+    created_at: ts,
+  };
+}
+
+export async function generateEvaluationExportArtifact(
+  db: DatabaseSync,
+  params: {
+    projectId: string;
+    actorUserId: string;
+    format: 'pdf' | 'csv';
+    exportDir?: string;
+  }
+) {
+  const latest = getLatestEvaluation(db, params.projectId);
+  if (latest.status !== 'measured' || !latest.metrics) {
+    throw new AppError(409, 'NO_EVALUATION_RUN', 'Run the Evaluation Benchmark before exporting an evaluation report.');
+  }
+
+  const project = getProjectDetail(db, params.projectId);
+  const m = latest.metrics as Record<string, any>;
+  const inj = m.blind_injection || {};
+  const ext = m.extraction_sample || {};
+  const cm = inj.confusion_matrix || { tp: 0, fp: 0, tn: 0, fn: 0 };
+
+  const exportDir = params.exportDir || config.exportDir;
+  fs.mkdirSync(exportDir, { recursive: true });
+  const exportId = randomUUID();
+  const storageKey = `${params.projectId}_eval_${exportId}.${params.format}`;
+  const targetPath = resolveConfinedPath(exportDir, storageKey);
+  const filename = `${project.project_code}_evaluation_report_${String(latest.id).slice(0, 8)}.${params.format}`;
+
+  if (params.format === 'csv') {
+    const headers = [
+      'rule_id',
+      'status_label',
+      'sample_count',
+      'tp',
+      'fp',
+      'tn',
+      'fn',
+      'precision',
+      'recall',
+      'f1_score',
+      'false_positive_rate',
+    ];
+    const lines = [headers.join(',')];
+    for (const r of inj.per_rule || []) {
+      lines.push(
+        [
+          r.rule_id,
+          r.status_label,
+          r.sample_count,
+          r.tp,
+          r.fp,
+          r.tn,
+          r.fn,
+          r.precision ?? 'Insufficient Test Data',
+          r.recall ?? 'Insufficient Test Data',
+          r.f1_score ?? 'Insufficient Test Data',
+          r.false_positive_rate ?? 'Insufficient Test Data',
+        ]
+          .map(csvEscape)
+          .join(',')
+      );
+    }
+    fs.writeFileSync(targetPath, lines.join('\n'), 'utf8');
+  } else {
+    await new Promise<void>((resolve, reject) => {
+      const doc = new PDFDocument({ size: 'A4', margin: 42 });
+      const stream = fs.createWriteStream(targetPath);
+      doc.pipe(stream);
+
+      doc.fontSize(16).fillColor('#0F172A').text('MargDrishti — Accuracy Evaluation & Benchmark Report');
+      doc.moveDown(0.3);
+      doc
+        .fontSize(10)
+        .fillColor('#475569')
+        .text(`Project: ${project.name} (${project.project_code}) | Eval ID: ${latest.id}`);
+      doc.text(`Scope: ${m.fixture_scope || 'Synthetic Blind Injection & Extraction Benchmark'}`);
+      doc.text(`Measured At: ${m.measured_at || latest.created_at}`);
+      doc.moveDown(0.6);
+
+      doc.fontSize(12).fillColor('#0F172A').text('1. Blind Error-Injection Metrics');
+      doc
+        .fontSize(10)
+        .fillColor('#1E293B')
+        .text(
+          `Suite Size: ${inj.suite_size} | Precision: ${inj.overall_precision} | Recall: ${inj.overall_recall} | F1: ${inj.overall_f1} | FPR: ${inj.overall_fpr}`
+        );
+      doc.text(`Confusion Matrix: TP=${cm.tp}, FP=${cm.fp}, TN=${cm.tn}, FN=${cm.fn}`);
+      doc.moveDown(0.6);
+
+      doc.fontSize(12).fillColor('#0F172A').text('2. Field Extraction Benchmark');
+      doc
+        .fontSize(10)
+        .fillColor('#1E293B')
+        .text(
+          `Labelled Fields: ${ext.labelled_fields_count} | Value Acc: ${ext.value_accuracy} | Unit Acc: ${ext.unit_accuracy} | Location Acc: ${ext.location_accuracy}`
+        );
+      doc.moveDown(0.6);
+
+      doc.fontSize(12).fillColor('#0F172A').text('3. Per-Rule Evaluation Summary');
+      for (const r of inj.per_rule || []) {
+        doc
+          .fontSize(9)
+          .fillColor('#334155')
+          .text(
+            `${r.rule_id} [${r.status_label}] — n=${r.sample_count} (TP=${r.tp}, FP=${r.fp}, TN=${r.tn}, FN=${r.fn}) P=${r.precision ?? 'N/A'} R=${r.recall ?? 'N/A'} F1=${r.f1_score ?? 'N/A'}`
+          );
+      }
+
+      doc.end();
+      stream.on('finish', resolve);
+      stream.on('error', reject);
+    });
+  }
+
+  const ts = nowIso();
+  withTransaction(db, () => {
+    db.prepare(`
+      INSERT INTO exports (id, project_id, run_id, created_by_user_id, format, report_kind, include_needs_human, storage_key, filename, created_at)
+      VALUES (?, ?, NULL, ?, ?, 'evaluation', 0, ?, ?, ?)
+    `).run(exportId, params.projectId, params.actorUserId, params.format, storageKey, filename, ts);
+
+    appendAuditEvent(db, {
+      projectId: params.projectId,
+      actorUserId: params.actorUserId,
+      eventType: 'evaluation.exported',
+      objectType: 'export',
+      objectId: exportId,
+      payload: { format: params.format, evaluation_id: latest.id },
     });
   });
 

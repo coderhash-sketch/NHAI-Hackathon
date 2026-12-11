@@ -3,9 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { config } from '../core/config.ts';
 import { resolveConfinedPath } from '../core/security.ts';
 import { nowIso, withTransaction } from '../db/client.ts';
-import { parseAndPersistDrawingText } from '../ingestion/drawing_text.ts';
-import { parseAndPersistPdfDocument } from '../ingestion/pdf_parser.ts';
-import { parseAndPersistWorkbook } from '../ingestion/workbook_parser.ts';
+import { parseStoredDocumentFacts } from '../ingestion/inventory.ts';
 import { computeIndicativeCostAtRisk } from '../prioritisation/cost_at_risk.ts';
 import { resolveSeverityWithConfidenceCap } from '../prioritisation/severity.ts';
 import { buildProjectGraph, getCascadeDetailsForEntities } from '../resolution/cascade.ts';
@@ -214,8 +212,8 @@ export async function runProjectPipeline(
   withTransaction(db, () => {
     db.prepare(`
       INSERT INTO processing_runs (
-        id, project_id, status, rule_pack_version, rule_pack_hash, started_at, completed_at, summary_json, error_summary
-      ) VALUES (?, ?, 'running', ?, ?, ?, NULL, ?, NULL)
+        id, project_id, status, rule_pack_version, rule_pack_hash, started_at, completed_at, summary_json, diagnostics_json, error_summary
+      ) VALUES (?, ?, 'running', ?, ?, ?, NULL, ?, NULL, NULL)
     `).run(runId, params.projectId, pack.pack_version, pack.pack_hash, startedAt, JSON.stringify(initialSummary));
 
     db.prepare(`UPDATE projects SET status = 'processing', updated_at = ? WHERE id = ?`).run(
@@ -235,9 +233,18 @@ export async function runProjectPipeline(
 
   const t0 = Date.now();
   const stageErrors: string[] = [];
+  const docDiagnostics: Array<{
+    document_id: string;
+    filename: string;
+    document_type: string;
+    status: string;
+    duration_ms: number;
+    fact_count: number;
+    note?: string | null;
+  }> = [];
 
   try {
-    // Stage 2: Parse (only queued/unparsed documents; clear prior facts for re-parsed docs)
+    const tParse0 = Date.now();
     const docs = db
       .prepare('SELECT id, filename, storage_key, document_type, mime_type, parse_status FROM documents WHERE project_id = ?')
       .all(params.projectId) as Array<{
@@ -250,50 +257,77 @@ export async function runProjectPipeline(
     }>;
 
     for (const doc of docs) {
-      // Check if facts already exist for parsed doc
       const existingFacts = (
         db.prepare('SELECT COUNT(*) AS cnt FROM facts WHERE document_id = ?').get(doc.id) as { cnt: number }
       ).cnt;
-      if (doc.parse_status === 'parsed' && existingFacts > 0) continue;
-
-      if (doc.document_type === 'presentation') {
-        db.prepare(`UPDATE documents SET parse_status = 'partial' WHERE id = ?`).run(doc.id);
+      if (doc.parse_status === 'parsed' && existingFacts > 0) {
+        docDiagnostics.push({
+          document_id: doc.id,
+          filename: doc.filename,
+          document_type: doc.document_type,
+          status: 'cached_parsed',
+          duration_ms: 0,
+          fact_count: existingFacts,
+        });
         continue;
       }
 
       const filePath = resolveConfinedPath(uploadRoot, doc.storage_key);
+      const tDoc0 = Date.now();
       try {
-        // Clear partial prior facts before parsing
         db.prepare('DELETE FROM facts WHERE document_id = ?').run(doc.id);
         db.prepare('DELETE FROM source_locations WHERE document_id = ?').run(doc.id);
 
-        if (doc.mime_type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') {
-          await parseAndPersistWorkbook(db, { projectId: params.projectId, documentId: doc.id, filePath });
-        } else if (doc.document_type === 'tcs_drawing') {
-          await parseAndPersistDrawingText(db, { projectId: params.projectId, documentId: doc.id, filePath });
-        } else if (doc.mime_type === 'application/pdf') {
-          await parseAndPersistPdfDocument(db, {
-            projectId: params.projectId,
-            documentId: doc.id,
-            documentType: doc.document_type,
-            filePath,
-          });
-        }
+        const out = await parseStoredDocumentFacts(db, {
+          projectId: params.projectId,
+          documentId: doc.id,
+          filename: doc.filename,
+          documentType: doc.document_type,
+          mimeType: doc.mime_type,
+          filePath,
+        });
+        docDiagnostics.push({
+          document_id: doc.id,
+          filename: doc.filename,
+          document_type: doc.document_type,
+          status: out.parseStatus,
+          duration_ms: out.durationMs,
+          fact_count: out.factCount,
+          note: out.note ?? undefined,
+        });
       } catch (err) {
-        db.prepare(`UPDATE documents SET parse_status = 'failed' WHERE id = ?`).run(doc.id);
-        stageErrors.push(`Failed parsing "${doc.filename}": ${err instanceof Error ? err.message : 'unknown error'}`);
+        const msg = err instanceof Error ? err.message : 'unknown error';
+        db.prepare(
+          `UPDATE documents SET parse_status = 'failed', processing_duration_ms = ?, error_details = ? WHERE id = ?`
+        ).run(Date.now() - tDoc0, msg, doc.id);
+        stageErrors.push(`Failed parsing "${doc.filename}": ${msg}`);
+        docDiagnostics.push({
+          document_id: doc.id,
+          filename: doc.filename,
+          document_type: doc.document_type,
+          status: 'failed',
+          duration_ms: Date.now() - tDoc0,
+          fact_count: 0,
+          note: msg,
+        });
       }
     }
+    const parseMs = Date.now() - tParse0;
 
     // Stage 3 & 4: Normalise & Resolve entities
+    const tRes0 = Date.now();
     const resolution = resolveProjectEntities(db, params.projectId);
+    const resolveMs = Date.now() - tRes0;
 
     // Stage 5: Validate deterministically
+    const tVal0 = Date.now();
     const ctx = buildValidationContext(db, params.projectId);
     const ruleOutputs = executeRuleEngine(ctx, pack.rules);
     const graph = buildProjectGraph(db, params.projectId);
+    const validateMs = Date.now() - tVal0;
 
     // Stage 6: Persist RuleResults + Findings with Severity, Cost-at-Risk, and Impact Cascade
+    const tRank0 = Date.now();
     const tsDone = nowIso();
     let totalFindings = 0;
     let needsHumanCount = resolution.ambiguousCount;
@@ -305,6 +339,10 @@ export async function runProjectPipeline(
       manual_verification_required: 0,
     };
 
+    const refreshedDocs = db
+      .prepare('SELECT id, parse_status FROM documents WHERE project_id = ?')
+      .all(params.projectId) as Array<{ id: string; parse_status: string }>;
+
     withTransaction(db, () => {
       const insertRuleResult = db.prepare(`
         INSERT INTO rule_results (id, run_id, rule_id, outcome, details_json, evidence_location_ids, created_at)
@@ -315,9 +353,9 @@ export async function runProjectPipeline(
         INSERT INTO findings (
           id, project_id, run_id, rule_id, rule_version, title, description, outcome,
           severity, chainage_start_m, chainage_end_m, compared_values, evidence_location_ids,
-          cost_low, cost_high, cost_method, cascade_entity_ids, suggested_action, status,
+          cost_low, cost_high, cost_method, cost_record_json, cascade_entity_ids, suggested_action, status,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'potential_discrepancy', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_review', ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'potential_discrepancy', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_review', ?, ?)
       `);
 
       const ruleById = new Map(pack.rules.map((r) => [r.id, r]));
@@ -342,22 +380,25 @@ export async function runProjectPipeline(
 
         const ruleDef = ruleById.get(out.rule_id)!;
         for (const cand of out.findings) {
+          const findingId = randomUUID();
           const { severity, cappedByConfidence } = resolveSeverityWithConfidenceCap(
             ruleDef.default_severity,
             cand.min_confidence,
             cand.severity_override
           );
           const cost = computeIndicativeCostAtRisk(ctx, cand);
+          const costRecord = { ...cost.record, finding_id: findingId };
           const cascade = getCascadeDetailsForEntities(db, graph, cand.entity_ids);
 
           const comparedPayload = {
             ...cand.compared_values,
+            source_entity_ids: cand.entity_ids,
             min_confidence: Number(cand.min_confidence.toFixed(3)),
             severity_capped_by_confidence: cappedByConfidence,
           };
 
           insertFinding.run(
-            randomUUID(),
+            findingId,
             params.projectId,
             runId,
             out.rule_id,
@@ -372,6 +413,7 @@ export async function runProjectPipeline(
             cost.cost_low,
             cost.cost_high,
             cost.cost_method,
+            JSON.stringify(costRecord),
             JSON.stringify(cascade.cascadeEntityIds),
             cand.suggested_action,
             tsDone,
@@ -381,11 +423,15 @@ export async function runProjectPipeline(
         }
       }
 
+      const rankMs = Date.now() - tRank0;
       const finalRunStatus =
-        stageErrors.length > 0 || docs.some((d) => d.parse_status === 'partial')
+        stageErrors.length > 0 || refreshedDocs.some((d) => d.parse_status === 'partial' || d.parse_status === 'failed')
           ? 'partial'
           : 'completed';
       const durationMs = Date.now() - t0;
+
+      const parsedOk = refreshedDocs.filter((d) => d.parse_status === 'parsed' || d.parse_status === 'partial').length;
+      const successRate = refreshedDocs.length > 0 ? Number((parsedOk / refreshedDocs.length).toFixed(4)) : null;
 
       const summary = {
         stages: {
@@ -409,14 +455,27 @@ export async function runProjectPipeline(
         duration_ms: durationMs,
       };
 
+      const diagnostics = {
+        stage_timings_ms: {
+          parse: parseMs,
+          resolve: resolveMs,
+          validate: validateMs,
+          rank: rankMs,
+          total: durationMs,
+        },
+        document_success_rate: successRate,
+        documents: docDiagnostics,
+      };
+
       db.prepare(`
         UPDATE processing_runs
-        SET status = ?, completed_at = ?, summary_json = ?, error_summary = ?
+        SET status = ?, completed_at = ?, summary_json = ?, diagnostics_json = ?, error_summary = ?
         WHERE id = ?
       `).run(
         finalRunStatus,
         tsDone,
         JSON.stringify(summary),
+        JSON.stringify(diagnostics),
         stageErrors.length > 0 ? stageErrors.join('; ') : null,
         runId
       );
@@ -470,6 +529,7 @@ export function getRunDetail(db: DatabaseSync, runId: string) {
     started_at: row.started_at,
     completed_at: row.completed_at,
     summary: JSON.parse(String(row.summary_json || '{}')),
+    diagnostics: row.diagnostics_json ? JSON.parse(String(row.diagnostics_json)) : null,
     error_summary: row.error_summary ?? null,
   };
 }

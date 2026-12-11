@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { AppError } from '../core/errors.ts';
 import { formatSourceLocationRow } from '../ingestion/inventory.ts';
+import { buildProjectGraph, getCascadeDetailsForEntities } from '../resolution/cascade.ts';
 
 export interface FindingFilterQuery {
   run_id?: string;
@@ -26,6 +27,52 @@ export function resolveActiveRunId(db: DatabaseSync, projectId: string, requeste
     .prepare('SELECT id FROM processing_runs WHERE project_id = ? ORDER BY started_at DESC LIMIT 1')
     .get(projectId) as { id: string } | undefined;
   return latest?.id ?? null;
+}
+
+function parseCostRecord(r: Record<string, unknown>) {
+  if (r.cost_record_json) {
+    try {
+      return JSON.parse(String(r.cost_record_json));
+    } catch {
+      // fall through
+    }
+  }
+  if (r.cost_low !== null && r.cost_low !== undefined && r.cost_high !== null && r.cost_high !== undefined) {
+    return {
+      finding_id: r.id,
+      boq_item_id: null,
+      workbook_name: null,
+      sheet_name: null,
+      cell_references: [],
+      quantity: null,
+      rate: null,
+      unit: null,
+      formula: null,
+      low: String(r.cost_low),
+      high: String(r.cost_high),
+      mapping_confidence: null,
+      calculation_status: 'calculated',
+      not_calculated_reason: null,
+      cost_method: r.cost_method ?? null,
+    };
+  }
+  return {
+    finding_id: r.id,
+    boq_item_id: null,
+    workbook_name: null,
+    sheet_name: null,
+    cell_references: [],
+    quantity: null,
+    rate: null,
+    unit: null,
+    formula: null,
+    low: null,
+    high: null,
+    mapping_confidence: null,
+    calculation_status: 'not_calculated',
+    not_calculated_reason: 'Insufficient quantity/rate mapping',
+    cost_method: null,
+  };
 }
 
 export function listProjectFindings(db: DatabaseSync, projectId: string, query: FindingFilterQuery) {
@@ -103,9 +150,11 @@ export function listProjectFindings(db: DatabaseSync, projectId: string, query: 
         r.cost_low !== null && r.cost_high !== null
           ? { low: Number(r.cost_low), high: Number(r.cost_high), method: r.cost_method }
           : null,
+      cost_record: parseCostRecord(r),
       cascade_entity_ids: JSON.parse(String(r.cascade_entity_ids || '[]')),
       suggested_action: r.suggested_action,
       status: r.status,
+      real_data_classification: r.real_data_classification ?? null,
       created_at: r.created_at,
       updated_at: r.updated_at,
     };
@@ -164,7 +213,9 @@ export function getFindingDetail(db: DatabaseSync, findingId: string) {
       has_text_layer: sl!.has_text_layer === null ? null : Boolean(sl!.has_text_layer),
     }));
 
+  const comparedValues = JSON.parse(String(r.compared_values || '{}')) as Record<string, unknown>;
   const cascadeIds = JSON.parse(String(r.cascade_entity_ids || '[]')) as string[];
+
   const entityStmt = db.prepare(`
     SELECT pe.id, pe.kind, pe.identifier, pe.display_start_chainage, pe.display_end_chainage,
            (SELECT d.filename FROM facts f JOIN documents d ON d.id = f.document_id WHERE f.entity_id = pe.id LIMIT 1) AS document_filename,
@@ -176,10 +227,25 @@ export function getFindingDetail(db: DatabaseSync, findingId: string) {
     .map((cid) => entityStmt.get(cid) as Record<string, unknown> | undefined)
     .filter(Boolean);
 
+  // Build interactive multi-tier dependency graph from stored seed entity IDs (or fallback to finding's linked location entities)
+  let seedIds = Array.isArray(comparedValues.source_entity_ids)
+    ? (comparedValues.source_entity_ids as string[])
+    : [];
+  if (seedIds.length === 0 && locIds.length > 0) {
+    const placeholders = locIds.map(() => '?').join(', ');
+    const linked = db
+      .prepare(`SELECT DISTINCT entity_id FROM facts WHERE source_location_id IN (${placeholders}) AND entity_id IS NOT NULL`)
+      .all(...locIds) as Array<{ entity_id: string }>;
+    seedIds = linked.map((x) => x.entity_id);
+  }
+
+  const projectGraph = buildProjectGraph(db, String(r.project_id));
+  const cascadeExpanded = getCascadeDetailsForEntities(db, projectGraph, seedIds);
+
   const reviews = db
     .prepare(`
       SELECT rv.id, rv.finding_id, rv.reviewer_user_id, u.display_name AS reviewer_name,
-             rv.decision, rv.comment, rv.edited_fields_json, rv.created_at
+             rv.decision, rv.comment, rv.decision_reason, rv.edited_fields_json, rv.created_at
       FROM reviews rv
       JOIN users u ON u.id = rv.reviewer_user_id
       WHERE rv.finding_id = ?
@@ -188,9 +254,15 @@ export function getFindingDetail(db: DatabaseSync, findingId: string) {
     .all(findingId) as Array<Record<string, unknown>>;
 
   const ruleRow = db
-    .prepare('SELECT clause_reference, pack_version, content_hash FROM rules WHERE id = ? AND version = ?')
+    .prepare('SELECT clause_reference, pack_version, content_hash, coverage_status, category FROM rules WHERE id = ? AND version = ?')
     .get(String(r.rule_id), Number(r.rule_version)) as
-    | { clause_reference: string | null; pack_version: string; content_hash: string }
+    | {
+        clause_reference: string | null;
+        pack_version: string;
+        content_hash: string;
+        coverage_status?: string;
+        category?: string;
+      }
     | undefined;
 
   return {
@@ -201,21 +273,27 @@ export function getFindingDetail(db: DatabaseSync, findingId: string) {
     rule_version: r.rule_version,
     clause_reference: ruleRow?.clause_reference ?? null,
     rule_pack_version: ruleRow?.pack_version ?? null,
+    rule_coverage_status: ruleRow?.coverage_status ?? 'automated',
+    rule_category: ruleRow?.category ?? null,
     title: r.title,
     description: r.description,
     outcome: r.outcome,
     severity: r.severity,
     chainage_start_m: r.chainage_start_m ?? null,
     chainage_end_m: r.chainage_end_m ?? null,
-    compared_values: JSON.parse(String(r.compared_values || '{}')),
+    compared_values: comparedValues,
     evidence_locations: evidenceLocations,
     cost_at_risk:
       r.cost_low !== null && r.cost_high !== null
         ? { low: Number(r.cost_low), high: Number(r.cost_high), method: r.cost_method }
         : null,
+    cost_record: parseCostRecord(r),
     cascade,
+    cascade_items: cascadeExpanded.cascadeItems,
+    cascade_graph: cascadeExpanded.cascadeGraph,
     suggested_action: r.suggested_action,
     status: r.status,
+    real_data_classification: r.real_data_classification ?? null,
     reviews: reviews.map((rv) => ({
       id: rv.id,
       finding_id: rv.finding_id,
@@ -223,6 +301,7 @@ export function getFindingDetail(db: DatabaseSync, findingId: string) {
       reviewer_name: rv.reviewer_name,
       decision: rv.decision,
       comment: rv.comment,
+      decision_reason: rv.decision_reason ?? null,
       edited_fields: rv.edited_fields_json ? JSON.parse(String(rv.edited_fields_json)) : null,
       created_at: rv.created_at,
     })),
@@ -356,4 +435,3 @@ export function listProjectEntities(db: DatabaseSync, projectId: string) {
     })),
   };
 }
-

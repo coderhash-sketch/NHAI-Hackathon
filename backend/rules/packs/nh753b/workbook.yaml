@@ -1,6 +1,8 @@
 rules:
   - id: R-C01
     version: 1
+    category: C
+    coverage_status: automated
     title: "Cost workbook Abstract totals equal Measurement-sheet sums"
     description: "Reconciles item quantities/amounts in Abstract sheets against corresponding Measurement sheet sums where structural mapping is reliable."
     applies_to:
@@ -21,6 +23,8 @@ rules:
 
   - id: R-C02
     version: 1
+    category: C
+    coverage_status: automated
     title: "Workbook quantity x rate equals amount and recap totals reconcile"
     description: "Checks decimal multiplication of quantity by unit rate against stated line amount and reconciles HAM/EPC recap summary totals."
     applies_to:
@@ -40,6 +44,8 @@ rules:
 
   - id: R-C03
     version: 1
+    category: C
+    coverage_status: automated
     title: "Duplicate or near-duplicate BOQ line items detected"
     description: "Identifies exact or near-duplicate BOQ item codes/descriptions with overlapping quantities or scope within the cost workbook."
     applies_to:

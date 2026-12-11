@@ -20,16 +20,28 @@ export function seedDatabase(db: DatabaseSync): void {
   const pack = loadRulePack('nh753b');
 
   withTransaction(db, () => {
-    // Sync YAML rules into rules table (immutable per version; insert or ignore existing version)
-    const insertRule = db.prepare(`
-      INSERT OR IGNORE INTO rules (
+    const upsertRule = db.prepare(`
+      INSERT INTO rules (
         id, version, title, description, applies_to, inputs, tolerance,
-        clause_reference, default_severity, approval_status, pack_version, content_hash
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        clause_reference, default_severity, approval_status, coverage_status, category, pack_version, content_hash
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id, version) DO UPDATE SET
+        title = excluded.title,
+        description = excluded.description,
+        applies_to = excluded.applies_to,
+        inputs = excluded.inputs,
+        tolerance = excluded.tolerance,
+        clause_reference = excluded.clause_reference,
+        default_severity = excluded.default_severity,
+        approval_status = excluded.approval_status,
+        coverage_status = excluded.coverage_status,
+        category = excluded.category,
+        pack_version = excluded.pack_version,
+        content_hash = excluded.content_hash
     `);
 
     for (const r of pack.rules) {
-      insertRule.run(
+      upsertRule.run(
         r.id,
         r.version,
         r.title,
@@ -40,13 +52,13 @@ export function seedDatabase(db: DatabaseSync): void {
         r.clause_reference,
         r.default_severity,
         r.approval_status,
+        r.coverage_status,
+        r.category,
         r.pack_version,
         r.content_hash
       );
     }
 
-    // Seed metadata-only accounts (unclaimed password_hash = '' until admin claims or uses DEMO_MODE)
-    // If ADMIN_PASSCODE is configured in env, bind it dynamically without storing literals in code.
     const envPasscode = process.env.ADMIN_PASSCODE?.trim();
     const adminHash = envPasscode ? hashPassword(envPasscode) : '';
 
@@ -59,7 +71,6 @@ export function seedDatabase(db: DatabaseSync): void {
     upsertUser.run(DEMO_IDS.analystId, 'analyst@margdrishti.nhai.local', 'Project Analyst', '', 'analyst');
     upsertUser.run(DEMO_IDS.reviewerId, 'officer@margdrishti.nhai.local', 'Reviewing Officer', '', 'reviewer');
 
-    // Seed NH-753B project metadata ONLY — zero source document contents or fabricated findings
     db.prepare(`
       INSERT OR IGNORE INTO projects (
         id, name, project_code, highway_name, start_chainage_m, end_chainage_m,

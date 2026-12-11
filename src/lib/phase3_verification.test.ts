@@ -22,6 +22,13 @@ import {
   buildValidationPipelineSeries,
 } from './analyticsData';
 import type { DocumentItem, FindingItem, ProjectEntityItem, ProjectSummary } from './types';
+import {
+  DEFAULT_DPR_DRIVE_FOLDER_ID,
+  DEFAULT_DPR_DRIVE_FOLDER_URL,
+  extractDriveFolderId,
+  listAccessibleDriveFolders,
+  listDriveFolderRecursive,
+} from './googleDrive';
 
 describe('Phase 3 Verification — 3D Worlds, Traffic & Lighting', () => {
   it('exposes all 6 distinct infrastructure worlds with backed local imagery and 4 view presets', () => {
@@ -244,10 +251,15 @@ describe('Phase 3 Verification — 8 Backend-Driven Analytics Aggregations', () 
       sha256: 'abc',
       sha256_suffix: 'abc',
       mime_type: 'application/pdf',
+      file_size_bytes: 120000,
       page_count: 10,
       sheet_count: null,
       has_text_layer: true,
+      classification_confidence: 0.95,
+      manual_classification_required: false,
       parse_status: 'parsed',
+      processing_duration_ms: 42,
+      error_details: null,
       created_at: '2026-01-01T00:00:00Z',
     },
     {
@@ -259,10 +271,15 @@ describe('Phase 3 Verification — 8 Backend-Driven Analytics Aggregations', () 
       sha256: 'def',
       sha256_suffix: 'def',
       mime_type: 'application/pdf',
+      file_size_bytes: 85000,
       page_count: 4,
       sheet_count: null,
       has_text_layer: false,
+      classification_confidence: 0.35,
+      manual_classification_required: true,
       parse_status: 'partial',
+      processing_duration_ms: 18,
+      error_details: 'No text layer detected',
       created_at: '2026-01-01T00:00:00Z',
     },
   ];
@@ -319,5 +336,101 @@ describe('Phase 3 Verification — 8 Backend-Driven Analytics Aggregations', () 
     expect(statuses.find((s) => s.key === 'pending_review')?.value).toBe(1);
     expect(statuses.find((s) => s.key === 'accepted')?.value).toBe(1);
     expect(statuses.find((s) => s.key === 'under_review')?.value).toBe(1);
+  });
+});
+
+describe('Google Drive DPR Dataset Discovery', () => {
+  it('extracts folder IDs cleanly from shared Drive URLs and raw IDs', () => {
+    expect(extractDriveFolderId(DEFAULT_DPR_DRIVE_FOLDER_URL)).toBe(DEFAULT_DPR_DRIVE_FOLDER_ID);
+    expect(
+      extractDriveFolderId('https://drive.google.com/drive/u/1/folders/1AbCDefGhIjKlMnOpQrStUvWxYz?usp=sharing')
+    ).toBe('1AbCDefGhIjKlMnOpQrStUvWxYz');
+    expect(extractDriveFolderId('1zXd0nnfboLNdb2g6JhrJgfYNMSkzqnF')).toBe('1zXd0nnfboLNdb2g6JhrJgfYNMSkzqnF');
+    expect(extractDriveFolderId('')).toBeNull();
+  });
+
+  it('recursively discovers supported PDF/XLSX/PPTX and Google Sheets exports while flagging unsupported formats', async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes(DEFAULT_DPR_DRIVE_FOLDER_ID)) {
+        return new Response(
+          JSON.stringify({
+            files: [
+              { id: 'sub1', name: 'Schedules', mimeType: 'application/vnd.google-apps.folder' },
+              { id: 'f1', name: 'DPR_Main.pdf', mimeType: 'application/pdf', size: '102400' },
+              { id: 'f2', name: 'Alignment.dwg', mimeType: 'application/acad', size: '4096' },
+              { id: 'f4', name: 'Abstract.csv', mimeType: 'text/csv', size: '2048' },
+              {
+                id: 'f5',
+                name: 'TCS_Schedule.docx',
+                mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                size: '8192',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          files: [
+            {
+              id: 'f3',
+              name: 'BOQ_Estimate',
+              mimeType: 'application/vnd.google-apps.spreadsheet',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    try {
+      const res = await listDriveFolderRecursive('test-token', DEFAULT_DPR_DRIVE_FOLDER_ID);
+      expect(res.foldersScanned).toBe(2);
+      expect(res.files).toHaveLength(5);
+      expect(res.files.find((f) => f.id === 'f1')?.supported).toBe(true);
+      expect(res.files.find((f) => f.id === 'f2')?.supported).toBe(false);
+      expect(res.files.find((f) => f.id === 'f4')?.supported).toBe(true);
+      expect(res.files.find((f) => f.id === 'f5')?.supported).toBe(true);
+      const sheet = res.files.find((f) => f.id === 'f3');
+      expect(sheet?.supported).toBe(true);
+      expect(sheet?.targetFilename).toBe('BOQ_Estimate.xlsx');
+      expect(sheet?.folderPath).toBe('/Schedules');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('lists accessible shared Drive folders for browser-side folder selection', async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          files: [
+            {
+              id: 'folder-nh753b',
+              name: 'NH-753B DPR Dataset',
+              shared: true,
+              owners: [{ emailAddress: 'nhai@example.org' }],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch;
+
+    try {
+      const folders = await listAccessibleDriveFolders('test-token', { mode: 'shared' });
+      expect(folders).toHaveLength(1);
+      expect(folders[0]).toMatchObject({
+        id: 'folder-nh753b',
+        name: 'NH-753B DPR Dataset',
+        ownerLabel: 'nhai@example.org',
+        shared: true,
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

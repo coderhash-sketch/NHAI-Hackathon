@@ -2,13 +2,19 @@ import type {
   AuditEventItem,
   AuthUser,
   DocumentItem,
+  EvaluationHistoryItem,
   EvaluationState,
   FindingItem,
   NeedsHumanResponse,
+  ProjectCompletenessReport,
+  ProjectDiagnosticsReport,
   ProjectEntityItem,
   ProjectSummary,
+  RealDataClassification,
+  ReviewDecisionType,
   RulePackResponse,
   UserRole,
+  VersionComparisonResult,
 } from './types';
 
 let inMemoryToken: string | null = null;
@@ -47,7 +53,6 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     headers.set('Authorization', `Bearer ${inMemoryToken}`);
   }
   if (init?.body instanceof FormData) {
-    // Allow the browser to generate the multipart/form-data boundary automatically.
     headers.delete('Content-Type');
   } else if (!headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
@@ -64,14 +69,6 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const rawText = await res.text();
 
   if (looksLikeHtml(contentType, rawText)) {
-    console.error('[MargDrishti API] Received HTML instead of JSON response', {
-      method,
-      url,
-      status: res.status,
-      contentType: contentType || '(none)',
-      bodySnippet: rawText.slice(0, 300),
-    });
-
     if (res.status === 413) {
       throw new ApiError(
         413,
@@ -91,12 +88,6 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     if (res.ok && res.status === 204) {
       return undefined as T;
     }
-    console.error('[MargDrishti API] Empty response body', {
-      method,
-      url,
-      status: res.status,
-      contentType: contentType || '(none)',
-    });
     throw new ApiError(
       res.status || 500,
       res.ok ? 'EMPTY_RESPONSE' : 'HTTP_ERROR',
@@ -109,15 +100,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawText);
-  } catch (parseErr) {
-    console.error('[MargDrishti API] Failed to parse response as JSON', {
-      method,
-      url,
-      status: res.status,
-      contentType: contentType || '(none)',
-      bodySnippet: rawText.slice(0, 300),
-      parseError: parseErr instanceof Error ? parseErr.message : String(parseErr),
-    });
+  } catch {
     throw new ApiError(
       res.status || 500,
       'INVALID_JSON_RESPONSE',
@@ -140,14 +123,6 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
       (typeof obj?.message === 'string' && obj.message) ||
       `Request failed (${res.status})`;
 
-    console.error('[MargDrishti API] Request returned error status', {
-      method,
-      url,
-      status: res.status,
-      code,
-      message,
-      payload: parsed,
-    });
     throw new ApiError(res.status, code, message, parsed);
   }
 
@@ -177,12 +152,6 @@ export async function apiFetchBlob(path: string): Promise<Blob> {
         if (err instanceof ApiError) throw err;
       }
     }
-    console.error('[MargDrishti API] Failed to load source blob', {
-      url,
-      status: res.status,
-      contentType: contentType || '(none)',
-      bodySnippet: rawText.slice(0, 300),
-    });
     throw new ApiError(
       res.status || 502,
       'FETCH_FAILED',
@@ -231,8 +200,11 @@ export const api = {
 
   listDocuments: (projectId: string) =>
     apiFetch<{ documents: DocumentItem[]; warnings: string[] }>(`/projects/${projectId}/documents`),
-  uploadDocuments: (projectId: string, files: File[]) => {
+  uploadDocuments: (projectId: string, files: File[], versionTag?: string) => {
     const fd = new FormData();
+    if (versionTag && versionTag.trim()) {
+      fd.append('version_tag', versionTag.trim());
+    }
     for (const f of files) fd.append('files', f);
     return apiFetch<{
       results: Array<{
@@ -248,15 +220,47 @@ export const api = {
       body: fd,
     });
   },
+  updateDocumentClassification: (
+    documentId: string,
+    body: { document_type: string; version_tag?: string | null }
+  ) =>
+    apiFetch<{ document: DocumentItem }>(`/documents/${documentId}/classification`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  reprocessDocument: (documentId: string) =>
+    apiFetch<{ document: DocumentItem }>(`/documents/${documentId}/reprocess`, {
+      method: 'POST',
+    }),
+  getCompleteness: (projectId: string) =>
+    apiFetch<ProjectCompletenessReport>(`/projects/${projectId}/completeness`),
+  compareVersions: (projectId: string, baseline?: string, target?: string) => {
+    const qs = new URLSearchParams();
+    if (baseline) qs.set('baseline', baseline);
+    if (target) qs.set('target', target);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<VersionComparisonResult>(`/projects/${projectId}/version-compare${suffix}`);
+  },
+  getDiagnostics: (projectId: string) =>
+    apiFetch<ProjectDiagnosticsReport>(`/projects/${projectId}/diagnostics`),
+
   getSheetPreview: (documentId: string, sheetName?: string) =>
     apiFetch<{
       document_id: string;
       filename: string;
       sheet_names: string[];
       active_sheet: string;
+      merges?: string[];
       rows: Array<{
         row_number: number;
-        cells: Array<{ address: string; col: number; value: string }>;
+        cells: Array<{
+          address: string;
+          col: number;
+          value: string;
+          formula?: string | null;
+          numFmt?: string | null;
+          mergedRange?: string | null;
+        }>;
       }>;
     }>(
       `/documents/${documentId}/source?preview=sheet${
@@ -264,10 +268,20 @@ export const api = {
       }`
     ),
 
+  getTextPreview: (documentId: string) =>
+    apiFetch<{
+      document_id: string;
+      filename: string;
+      mime_type: string;
+      total_pages: number;
+      note: string | null;
+      lines: Array<{ page_number: number; text: string }>;
+    }>(`/documents/${documentId}/source?preview=text`),
+
   startRun: (projectId: string) =>
     apiFetch<{ run_id: string; status: string; stages: string[]; run: ProjectSummary['latest_run'] }>(
       `/projects/${projectId}/runs`,
-      { method: 'POST', body: JSON.stringify({ rule_pack: 'nh753b', rule_pack_version: '1.0.0' }) }
+      { method: 'POST', body: JSON.stringify({ rule_pack: 'nh753b', rule_pack_version: '1.1.0' }) }
     ),
   loadSyntheticDemo: (projectId: string) =>
     apiFetch<{ run: ProjectSummary['latest_run'] }>(`/projects/${projectId}/synthetic-demo`, {
@@ -289,13 +303,22 @@ export const api = {
   submitReview: (
     findingId: string,
     body: {
-      decision: 'accept' | 'reject' | 'edit' | 'comment';
+      decision: ReviewDecisionType;
       comment: string;
+      decision_reason?: string;
       edited_fields?: Record<string, unknown>;
     }
   ) =>
     apiFetch<{ review_id: string; finding: FindingItem }>(`/findings/${findingId}/reviews`, {
       method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  classifyFindingRealData: (
+    findingId: string,
+    body: { classification: RealDataClassification; note?: string }
+  ) =>
+    apiFetch<{ finding: FindingItem }>(`/findings/${findingId}/classification`, {
+      method: 'PATCH',
       body: JSON.stringify(body),
     }),
 
@@ -336,5 +359,12 @@ export const api = {
     apiFetch<{ id: string; metrics: EvaluationState['metrics'] }>(
       `/projects/${projectId}/evaluation/run`,
       { method: 'POST' }
+    ),
+  getEvaluationHistory: (projectId: string) =>
+    apiFetch<{ history: EvaluationHistoryItem[] }>(`/projects/${projectId}/evaluation/history`),
+  exportEvaluationReport: (projectId: string, format: 'pdf' | 'csv') =>
+    apiFetch<{ export_id: string; filename: string; format: string; created_at: string }>(
+      `/projects/${projectId}/evaluation/export`,
+      { method: 'POST', body: JSON.stringify({ format }) }
     ),
 };

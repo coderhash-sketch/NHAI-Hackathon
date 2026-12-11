@@ -10,13 +10,30 @@ import {
   Compass,
   ChevronDown,
   ChevronUp,
+  HelpCircle,
+  CheckCircle2,
+  Calculator,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { formatChainageSpan, formatCostRange, formatReviewStatus, formatTimestamp } from '../lib/format';
-import type { AuthUser, EvidenceLocation, FindingItem } from '../lib/types';
+import {
+  formatChainageSpan,
+  formatCostRange,
+  formatInr,
+  formatRealDataClassification,
+  formatReviewStatus,
+  formatTimestamp,
+} from '../lib/format';
+import type {
+  AuthUser,
+  EvidenceLocation,
+  FindingItem,
+  RealDataClassification,
+  ReviewDecisionType,
+} from '../lib/types';
 import { SeverityTag } from '../components/shared/SeverityTag';
 import { PdfEvidenceCanvas } from '../components/evidence/PdfEvidenceCanvas';
 import { WorkbookEvidenceGrid } from '../components/evidence/WorkbookEvidenceGrid';
+import { DependencyGraph } from '../components/evidence/DependencyGraph';
 import { LoadingFallback } from '../components/3d/LoadingFallback';
 
 const LazyFinding3DInspector = lazy(() =>
@@ -58,9 +75,11 @@ export function FindingViewerPage({
   const [show3DInspector, setShow3DInspector] = useState(true);
 
   const [comment, setComment] = useState('');
-  const [pendingDecision, setPendingDecision] = useState<'accept' | 'reject' | 'edit' | 'comment' | null>(null);
+  const [decisionReason, setDecisionReason] = useState('');
+  const [pendingDecision, setPendingDecision] = useState<ReviewDecisionType | null>(null);
   const [editSeverity, setEditSeverity] = useState<string>('major');
   const [submitting, setSubmitting] = useState(false);
+  const [classifying, setClassifying] = useState(false);
   const [saveBanner, setSaveBanner] = useState<string | null>(null);
 
   const canReview = user.role === 'reviewer' || user.role === 'admin';
@@ -96,10 +115,12 @@ export function FindingViewerPage({
       const res = await api.submitReview(finding.id, {
         decision: pendingDecision,
         comment: comment.trim(),
+        decision_reason: decisionReason.trim() || undefined,
         edited_fields: pendingDecision === 'edit' ? { severity: editSeverity } : undefined,
       });
       setFinding(res.finding);
       setComment('');
+      setDecisionReason('');
       setPendingDecision(null);
       setSaveBanner('Review decision appended to immutable audit log.');
       await onUpdated();
@@ -107,6 +128,25 @@ export function FindingViewerPage({
       setError(err instanceof Error ? err.message : 'Failed to save review decision.');
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleRealDataClassify(cls: RealDataClassification) {
+    if (!finding) return;
+    setClassifying(true);
+    setError(null);
+    setSaveBanner(null);
+    try {
+      const res = await api.classifyFindingRealData(finding.id, {
+        classification: cls,
+      });
+      setFinding(res.finding);
+      setSaveBanner(`Real-data classification recorded as ${formatRealDataClassification(cls)}.`);
+      await onUpdated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save classification.');
+    } finally {
+      setClassifying(false);
     }
   }
 
@@ -124,6 +164,9 @@ export function FindingViewerPage({
 
   const locA = finding.evidence_locations[0];
   const locB = finding.evidence_locations[1];
+  const costRecord = finding.cost_record;
+  const directItems = (finding.cascade_items || []).filter((c) => c.dependency_tier === 'direct');
+  const indirectItems = (finding.cascade_items || []).filter((c) => c.dependency_tier === 'indirect');
 
   return (
     <div className="space-y-4">
@@ -165,7 +208,6 @@ export function FindingViewerPage({
         </div>
       )}
 
-      {/* Phase 6: Embedded 3D Infrastructure Entity & Section Highlight Inspector */}
       {show3DInspector && (
         <Suspense fallback={<LoadingFallback compact title="Loading 3D Finding Inspector..." />}>
           <LazyFinding3DInspector finding={finding} onOpenTwin={onOpenTwin} />
@@ -177,7 +219,14 @@ export function FindingViewerPage({
         <div className="xl:col-span-4 bg-[#101F32] border border-[#20334A] rounded-md p-4 flex flex-col justify-between space-y-4">
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <SeverityTag severity={finding.severity} />
+              <div className="flex items-center gap-2">
+                <SeverityTag severity={finding.severity} />
+                {finding.rule_coverage_status && (
+                  <span className="px-1.5 py-0.5 text-[10px] font-mono bg-[#07111F] border border-[#20334A] text-[#91A4B7] rounded uppercase">
+                    {finding.rule_coverage_status}
+                  </span>
+                )}
+              </div>
               <span className="text-[11px] font-mono text-[#16C7E8]">
                 {formatChainageSpan(finding.chainage_start_m, finding.chainage_end_m)}
               </span>
@@ -220,15 +269,51 @@ export function FindingViewerPage({
           </div>
 
           <div className="pt-3 border-t border-[#20334A] space-y-3">
-            <div className="text-xs font-semibold text-[#EAF2F8]">Officer Review Action</div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#EAF2F8]">Officer Review Action</span>
+              {canReview && (
+                <select
+                  value={finding.real_data_classification || ''}
+                  disabled={classifying}
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      void handleRealDataClassify(e.target.value as RealDataClassification);
+                    }
+                  }}
+                  aria-label="Real-data evaluation classification"
+                  className="text-[11px] bg-[#07111F] border border-[#24446B] text-[#16C7E8] rounded px-2 py-1"
+                >
+                  <option value="">Classify ground truth...</option>
+                  <option value="confirmed_discrepancy">Confirmed Discrepancy</option>
+                  <option value="ambiguous">Ambiguous</option>
+                  <option value="false_positive">False Positive</option>
+                  <option value="consistent">Consistent</option>
+                  <option value="unable_to_verify">Unable to Verify</option>
+                </select>
+              )}
+            </div>
+
+            {finding.real_data_classification && (
+              <div className="text-[11px] font-mono text-[#14B8A6]">
+                Ground-truth classification: {formatRealDataClassification(finding.real_data_classification)}
+              </div>
+            )}
+
             {!canReview ? (
               <div className="text-[11px] text-[#91A4B7]">
                 Role <span className="font-mono text-[#16C7E8]">{user.role}</span> cannot submit review decisions. Switch to Reviewing Officer or Admin.
               </div>
             ) : (
               <>
+                <input
+                  type="text"
+                  value={decisionReason}
+                  onChange={(e) => setDecisionReason(e.target.value)}
+                  placeholder="Structured decision reason (optional, e.g. BOQ addendum verified)"
+                  className="w-full px-2.5 py-1.5 text-xs bg-[#07111F] border border-[#20334A] text-[#EAF2F8] placeholder:text-[#91A4B7]/60 rounded focus:outline-none focus:border-[#16C7E8]"
+                />
                 <textarea
-                  rows={3}
+                  rows={2}
                   value={comment}
                   onChange={(e) => setComment(e.target.value)}
                   placeholder="Enter verification note, drawing reference, or rationale (required)..."
@@ -303,6 +388,22 @@ export function FindingViewerPage({
                     </button>
                     <button
                       type="button"
+                      onClick={() => setPendingDecision('request_verification')}
+                      className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-[#0B1525] border border-[#20334A] text-[#EAF2F8] text-xs font-medium rounded hover:border-[#F59E0B] whitespace-nowrap"
+                    >
+                      <HelpCircle className="w-3.5 h-3.5 text-[#F59E0B]" />
+                      Req. Verification
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingDecision('resolve')}
+                      className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-[#0B1525] border border-[#20334A] text-[#EAF2F8] text-xs font-medium rounded hover:border-[#14B8A6] whitespace-nowrap"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[#14B8A6]" />
+                      Mark Resolved
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setPendingDecision('comment')}
                       className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-[#0B1525] border border-[#20334A] text-[#EAF2F8] text-xs font-medium rounded hover:border-[#16C7E8] whitespace-nowrap"
                     >
@@ -320,7 +421,7 @@ export function FindingViewerPage({
         <div className="xl:col-span-4">{renderEvidencePanel('Source B', locB)}</div>
       </div>
 
-      {/* Lower Panel: Compared Values, Cost-at-Risk Methodology, Impact Cascade, Review History */}
+      {/* Lower Panel: Compared Values, Traceable Cost-at-Risk Breakdown, Review History */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="bg-[#101F32] border border-[#20334A] rounded-md p-4">
           <h3 className="text-xs font-semibold text-[#EAF2F8] mb-2">Compared Values (Source A vs B)</h3>
@@ -348,45 +449,74 @@ export function FindingViewerPage({
           </div>
         </div>
 
-        <div className="bg-[#101F32] border border-[#20334A] rounded-md p-4 space-y-4">
-          <div>
-            <h3 className="text-xs font-semibold text-[#EAF2F8] mb-1.5">Indicative Cost-at-Risk</h3>
-            <div className="text-base font-bold font-mono tabular-nums text-[#EAF2F8]">
-              {formatCostRange(finding.cost_at_risk)}
-            </div>
-            <p className="text-xs text-[#91A4B7] mt-1">
-              {finding.cost_at_risk?.method ||
-                'No defensible workbook quantity/rate link exists for this observation; cost figure is intentionally omitted.'}
-            </p>
-          </div>
+        {/* Traceable Cost-at-Risk Breakdown */}
+        <div className="bg-[#101F32] border border-[#20334A] rounded-md p-4 space-y-3">
+          <h3 className="text-xs font-semibold text-[#EAF2F8] flex items-center gap-1.5">
+            <Calculator className="w-3.5 h-3.5 text-[#16C7E8]" />
+            Traceable Cost-at-Risk Exposure
+          </h3>
 
-          <div className="pt-3 border-t border-[#20334A]">
-            <h3 className="text-xs font-semibold text-[#EAF2F8] mb-2 flex items-center gap-1.5">
-              <GitBranch className="w-3.5 h-3.5 text-[#14B8A6]" />
-              Impact Cascade ({finding.cascade?.length ?? 0} linked records)
-            </h3>
-            {!finding.cascade || finding.cascade.length === 0 ? (
-              <p className="text-xs text-[#91A4B7]">
-                No additional downstream schedules, drawings, or BOQ items are linked to these entities.
+          {costRecord?.calculation_status === 'calculated' && finding.cost_at_risk ? (
+            <div className="space-y-2.5 text-xs">
+              <div className="text-base font-bold font-mono tabular-nums text-[#EAF2F8]">
+                {formatCostRange(finding.cost_at_risk)}
+              </div>
+              <div className="p-2.5 bg-[#07111F] border border-[#162C46] rounded space-y-1 font-mono text-[11px]">
+                <div>
+                  <span className="text-[#91A4B7]">BOQ Item: </span>
+                  <span className="text-[#16C7E8]">{costRecord.boq_item_id || '—'}</span>
+                </div>
+                <div>
+                  <span className="text-[#91A4B7]">Workbook / Sheet: </span>
+                  <span className="text-[#EAF2F8]">
+                    {costRecord.workbook_name || '—'} / {costRecord.sheet_name || '—'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[#91A4B7]">Cells: </span>
+                  <span className="text-[#14B8A6]">
+                    {costRecord.cell_references.length > 0
+                      ? costRecord.cell_references.join(', ')
+                      : '—'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[#91A4B7]">Qty × Rate: </span>
+                  <span className="text-[#EAF2F8]">
+                    {costRecord.quantity ?? '—'} {costRecord.unit || ''} ×{' '}
+                    {costRecord.rate !== null ? formatInr(Number(costRecord.rate)) : '—'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[#91A4B7]">Formula: </span>
+                  <span className="text-[#C2D1DF]">{costRecord.formula || '—'}</span>
+                </div>
+                <div>
+                  <span className="text-[#91A4B7]">Mapping Confidence: </span>
+                  <span className="text-[#14B8A6]">
+                    {costRecord.mapping_confidence !== null
+                      ? `${Math.round(costRecord.mapping_confidence * 100)}%`
+                      : '—'}
+                  </span>
+                </div>
+              </div>
+              <p className="text-[11px] text-[#91A4B7]">
+                {finding.cost_at_risk.method}
               </p>
-            ) : (
-              <ul className="space-y-1.5 text-xs">
-                {finding.cascade.map((c) => (
-                  <li key={c.id} className="p-2 bg-[#07111F] border border-[#20334A] rounded">
-                    <div className="font-medium text-[#EAF2F8]">
-                      {c.kind} {c.identifier ? `· ${c.identifier}` : ''}
-                    </div>
-                    <div className="text-[11px] text-[#91A4B7] font-mono">
-                      {c.document_filename || c.document_type || 'Linked record'}{' '}
-                      {c.display_start_chainage ? `· ${c.display_start_chainage}–${c.display_end_chainage}` : ''}
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
+            </div>
+          ) : (
+            <div className="p-3 bg-[#07111F] border border-[#20334A] rounded space-y-1.5">
+              <div className="text-xs font-mono font-semibold text-[#FCD34D]">
+                Cost-at-Risk: Not Calculated
+              </div>
+              <p className="text-xs text-[#91A4B7]">
+                {costRecord?.not_calculated_reason || 'Insufficient quantity/rate mapping'} — no verified workbook BOQ rate or quantity link exists, so indicative exposure is intentionally omitted.
+              </p>
+            </div>
+          )}
         </div>
 
+        {/* Review History */}
         <div className="bg-[#101F32] border border-[#20334A] rounded-md p-4">
           <h3 className="text-xs font-semibold text-[#EAF2F8] mb-2">
             Append-Only Review History ({finding.reviews?.length ?? 0})
@@ -394,7 +524,7 @@ export function FindingViewerPage({
           {!finding.reviews || finding.reviews.length === 0 ? (
             <p className="text-xs text-[#91A4B7]">No officer decisions recorded yet.</p>
           ) : (
-            <div className="space-y-2.5">
+            <div className="space-y-2.5 max-h-72 overflow-auto">
               {finding.reviews.map((rv) => (
                 <div key={rv.id} className="p-2.5 bg-[#07111F] border border-[#20334A] rounded text-xs">
                   <div className="flex items-center justify-between font-medium text-[#EAF2F8]">
@@ -406,11 +536,98 @@ export function FindingViewerPage({
                       {formatTimestamp(rv.created_at)}
                     </span>
                   </div>
+                  {rv.decision_reason && (
+                    <div className="text-[11px] font-mono text-[#14B8A6] mt-0.5">
+                      Reason: {rv.decision_reason}
+                    </div>
+                  )}
                   <p className="text-[#C2D1DF] mt-1">{rv.comment}</p>
                 </div>
               ))}
             </div>
           )}
+        </div>
+      </div>
+
+      {/* Full-Width Interactive Entity Dependency Graph & Multi-Tier Cascade Breakdown */}
+      <div className="bg-[#101F32] border border-[#20334A] rounded-md p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold text-[#EAF2F8] flex items-center gap-1.5">
+            <GitBranch className="w-4 h-4 text-[#14B8A6]" />
+            Cross-Document Entity Dependency &amp; Impact Cascade
+          </h3>
+          <span className="text-[11px] font-mono text-[#91A4B7]">
+            Direct: {directItems.length} · Indirect: {indirectItems.length}
+          </span>
+        </div>
+
+        {finding.cascade_graph && (
+          <DependencyGraph
+            nodes={finding.cascade_graph.nodes}
+            edges={finding.cascade_graph.edges}
+          />
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          <div className="p-3 bg-[#07111F] border border-[#162C46] rounded">
+            <div className="text-[11px] font-semibold text-[#14B8A6] mb-2">
+              Direct Dependencies (1-hop, {directItems.length})
+            </div>
+            {directItems.length === 0 ? (
+              <div className="text-[#91A4B7]">None linked directly.</div>
+            ) : (
+              <ul className="space-y-1.5">
+                {directItems.map((c) => (
+                  <li key={c.id} className="p-2 bg-[#101F32] border border-[#20334A] rounded">
+                    <div className="font-medium text-[#EAF2F8]">
+                      {c.kind} {c.identifier ? `· ${c.identifier}` : ''}
+                      {c.relation && (
+                        <span className="ml-1.5 font-mono text-[10px] text-[#16C7E8]">
+                          [{c.relation}]
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-[#91A4B7] font-mono">
+                      {c.document_filename || c.document_type || 'Linked record'}{' '}
+                      {c.display_start_chainage
+                        ? `· ${c.display_start_chainage}–${c.display_end_chainage}`
+                        : ''}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="p-3 bg-[#07111F] border border-[#162C46] rounded">
+            <div className="text-[11px] font-semibold text-[#FCD34D] mb-2">
+              Indirect Cascade (2-hop, {indirectItems.length})
+            </div>
+            {indirectItems.length === 0 ? (
+              <div className="text-[#91A4B7]">No 2-hop downstream impact links.</div>
+            ) : (
+              <ul className="space-y-1.5">
+                {indirectItems.map((c) => (
+                  <li key={c.id} className="p-2 bg-[#101F32] border border-[#20334A] rounded">
+                    <div className="font-medium text-[#EAF2F8]">
+                      {c.kind} {c.identifier ? `· ${c.identifier}` : ''}
+                      {c.relation && (
+                        <span className="ml-1.5 font-mono text-[10px] text-[#F59E0B]">
+                          [{c.relation}]
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-[#91A4B7] font-mono">
+                      {c.document_filename || c.document_type || 'Linked record'}{' '}
+                      {c.display_start_chainage
+                        ? `· ${c.display_start_chainage}–${c.display_end_chainage}`
+                        : ''}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </div>
       </div>
     </div>

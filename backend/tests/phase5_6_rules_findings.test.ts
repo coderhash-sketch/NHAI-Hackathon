@@ -131,11 +131,14 @@ describe('Phase 5 & 6 — Deterministic rule engine (positive/negative/boundary/
     expect(cost.cost_method).toBeNull();
   });
 
-  it('runs blind injection harness with 100% precision and recall across synthetic suite', () => {
+  it('runs blind injection harness with 100% precision and recall across expanded synthetic suite', () => {
     const metrics = evaluateBlindInjection(pack.rules);
-    expect(metrics.suite_size).toBe(18);
+    expect(metrics.suite_size).toBeGreaterThanOrEqual(24);
     expect(metrics.overall_precision).toBe(1);
     expect(metrics.overall_recall).toBe(1);
+    expect(metrics.overall_f1).toBe(1);
+    expect(metrics.overall_fpr).toBe(0);
+    expect(metrics.precision_ci95).not.toBeNull();
   });
 
   it('executes full end-to-end synthetic NH-753B pipeline, human review, audit log, and PDF/CSV/JSON exports', async () => {

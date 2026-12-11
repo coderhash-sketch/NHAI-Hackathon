@@ -1,0 +1,42 @@
+rules:
+  - id: R-D01
+    version: 1
+    category: D
+    coverage_status: automated
+    title: "DPR package completeness check across required core documents"
+    description: "Verifies whether required core DPR documents (TCS Schedule, Schedule B, and Cost Estimate Workbook) are uploaded and parsed without classification gaps."
+    applies_to:
+      - dpr_reference
+    inputs:
+      required_types:
+        - tcs_schedule
+        - schedule_b
+        - workbook
+      recommended_types:
+        - report
+        - schedule_a
+        - schedule_c
+        - schedule_d
+        - tcs_drawing
+        - traffic_survey
+        - pavement_design
+    tolerance: null
+    clause_reference: "DPR Submission Package Completeness"
+    default_severity: major
+    approval_status: approved
+
+  - id: R-D02
+    version: 1
+    category: D
+    coverage_status: automated
+    title: "Cross-reference pointers resolve to uploaded documents or entities"
+    description: "Checks extracted cross-references (e.g. Refer Schedule-C, Drawing No., Annexure, TCS identifier) against uploaded documents and resolved entities."
+    applies_to:
+      - dpr_reference
+    inputs:
+      parameters:
+        - cross_reference_pointer
+    tolerance: null
+    clause_reference: "Inter-document cross-reference integrity"
+    default_severity: major
+    approval_status: approved

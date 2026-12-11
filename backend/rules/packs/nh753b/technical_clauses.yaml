@@ -1,0 +1,53 @@
+rules:
+  - id: R-E01
+    version: 1
+    category: E
+    coverage_status: partial
+    title: "Clause-linked technical validation against supplied IRC/MoRTH thresholds"
+    description: "Validates extracted pavement/traffic/design parameters (e.g. Subgrade CBR, Design Traffic MSA) only when exact applicable IRC/MoRTH clause, edition, and threshold are explicitly supplied; otherwise emits Manual Verification Required."
+    applies_to:
+      - section
+      - dpr_reference
+    inputs:
+      parameters:
+        - irc_code_reference
+        - subgrade_cbr_pct
+        - design_traffic_msa
+        - traffic_aadt
+    tolerance: null
+    clause_reference: "Supplied IRC/MoRTH Technical Clause Verification"
+    default_severity: major
+    approval_status: approved
+
+  - id: R-E02
+    version: 1
+    category: E
+    coverage_status: manual
+    title: "Geometric alignment sight distance & super-elevation verification"
+    description: "Requires horizontal/vertical curve CAD tables and IRC:SP:84/73 edition-specific stopping sight distance review by highway geometric specialist."
+    applies_to:
+      - section
+    inputs:
+      parameters:
+        - alignment_geometry
+    tolerance: null
+    clause_reference: "Manual Geometric Design Review"
+    default_severity: advisory
+    approval_status: approved
+
+  - id: R-E03
+    version: 1
+    category: E
+    coverage_status: unsupported
+    title: "Full 3D CAD corridor & geotechnical borelog structural verification"
+    description: "Native DWG/MXRoad/Civil3D alignment models and scanned geotechnical borelogs are outside deterministic parser scope and require specialist engineering review."
+    applies_to:
+      - section
+      - bridge
+    inputs:
+      parameters:
+        - cad_model
+    tolerance: null
+    clause_reference: "Out of Prototype Scope — Specialist Review"
+    default_severity: advisory
+    approval_status: approved
