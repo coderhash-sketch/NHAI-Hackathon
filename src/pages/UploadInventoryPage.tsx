@@ -11,6 +11,8 @@ import {
   Activity,
   FolderCheck,
   FolderOpen,
+  FolderPlus,
+  Trash2,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { GoogleDriveImporter } from '../components/evidence/GoogleDriveImporter';
@@ -29,7 +31,7 @@ interface UploadInventoryPageProps {
   documents: DocumentItem[];
   warnings: string[];
   user: AuthUser;
-  onRefresh: () => Promise<void>;
+  onRefresh: (overrideProjectId?: string) => Promise<void>;
   onNavigate: (tab: string) => void;
 }
 
@@ -122,6 +124,39 @@ async function collectDroppedFiles(dataTransfer: DataTransfer): Promise<File[]> 
 
 type SubTab = 'inventory' | 'completeness' | 'versions' | 'diagnostics';
 
+function isSyntheticFixtureFiles(files: File[]): boolean {
+  return files.length > 0 && files.every((f) => f.name.toUpperCase().startsWith('NH753B_'));
+}
+
+function deriveProjectMetaFromFiles(files: File[], customTitle?: string): {
+  name: string;
+  project_code: string;
+} {
+  const joinedNames = files.map((f) => f.name).join(' ');
+  const hwyMatch = joinedNames.match(/\b(NH|SH|MDR|NE|EW|NS)[-\s]?(\d+[A-Z]?)\b/i);
+  const projectCode = hwyMatch ? `${hwyMatch[1].toUpperCase()}-${hwyMatch[2].toUpperCase()}` : 'DPR-AUTO';
+
+  const trimmedTitle = customTitle?.trim();
+  if (trimmedTitle) {
+    return { name: trimmedTitle, project_code: projectCode };
+  }
+
+  const primary =
+    files.find((f) => /\.(pdf|docx?|pptx?)$/i.test(f.name))?.name ||
+    files[0]?.name ||
+    'Uploaded DPR';
+  const base = primary
+    .replace(/\.[^.]+$/, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return {
+    name: base ? `DPR Review — ${base.slice(0, 56)}` : 'Uploaded DPR Review',
+    project_code: projectCode,
+  };
+}
+
 export function UploadInventoryPage({
   project,
   documents,
@@ -140,6 +175,13 @@ export function UploadInventoryPage({
   const [running, setRunning] = useState(false);
   const [versionTag, setVersionTag] = useState('v1');
   const [busyDocId, setBusyDocId] = useState<string | null>(null);
+
+  const hasSyntheticFixtures = documents.some((d) => d.version_tag === 'synthetic-nh753b-v1');
+  const [uploadTargetMode, setUploadTargetMode] = useState<'new_project' | 'current_project'>(
+    hasSyntheticFixtures || project.project_code === 'NH-753B' ? 'new_project' : 'current_project'
+  );
+  const [newProjectTitle, setNewProjectTitle] = useState('');
+
   const [uploadReport, setUploadReport] = useState<
     Array<{ status: string; filename: string; warning?: string; error?: { message: string } }>
   >([]);
@@ -153,6 +195,12 @@ export function UploadInventoryPage({
   const [targetVer, setTargetVer] = useState('');
 
   const canUpload = user.role === 'admin' || user.role === 'analyst';
+
+  useEffect(() => {
+    setUploadTargetMode(
+      hasSyntheticFixtures || project.project_code === 'NH-753B' ? 'new_project' : 'current_project'
+    );
+  }, [project.id, project.project_code, hasSyntheticFixtures]);
 
   useEffect(() => {
     const el = folderInputRef.current;
@@ -195,6 +243,20 @@ export function UploadInventoryPage({
     }
   }
 
+  async function resolveTargetProjectIdForUpload(files: File[]): Promise<string> {
+    if (uploadTargetMode === 'new_project' && !isSyntheticFixtureFiles(files)) {
+      const meta = deriveProjectMetaFromFiles(files, newProjectTitle);
+      setUploadProgress(`Creating isolated DPR project "${meta.name}"...`);
+      const created = await api.createProject({
+        name: meta.name,
+        project_code: meta.project_code,
+      });
+      setNewProjectTitle('');
+      return created.id;
+    }
+    return project.id;
+  }
+
   async function handleFileArray(rawFiles: File[]) {
     const files = rawFiles.filter(
       (f) => f.size > 0 && !IGNORED_OS_FILES.has(f.name.toLowerCase()) && !f.name.startsWith('~$')
@@ -203,7 +265,7 @@ export function UploadInventoryPage({
       setError('No readable document files found in the selection.');
       return;
     }
-    if (!project?.id) {
+    if (!project?.id && uploadTargetMode === 'current_project') {
       setError('No active project selected. Please select or create a project before uploading.');
       return;
     }
@@ -227,6 +289,8 @@ export function UploadInventoryPage({
     const totalBatches = Math.ceil(files.length / CHUNK_SIZE);
 
     try {
+      const targetProjectId = await resolveTargetProjectIdForUpload(files);
+
       for (let i = 0; i < files.length; i += CHUNK_SIZE) {
         const chunk = files.slice(i, i + CHUNK_SIZE);
         const batchIdx = Math.floor(i / CHUNK_SIZE) + 1;
@@ -237,7 +301,7 @@ export function UploadInventoryPage({
           )} / ${files.length} files)...`
         );
         try {
-          const res = await api.uploadDocuments(project.id, chunk, versionTag);
+          const res = await api.uploadDocuments(targetProjectId, chunk, versionTag);
           if (Array.isArray(res.results)) {
             allResults.push(...res.results);
           }
@@ -260,15 +324,15 @@ export function UploadInventoryPage({
       const dupCount = allResults.filter((r) => r.status === 'duplicate_warning').length;
       const rejectedCount = allResults.filter((r) => r.status === 'rejected').length;
 
-      await onRefresh();
+      await onRefresh(targetProjectId);
       await loadPanels();
 
       if (autoRunPipeline && uploadedCount + dupCount > 0) {
         setUploadProgress('Running 6-stage deterministic DPR validation pipeline...');
         setRunning(true);
         try {
-          await api.startRun(project.id);
-          await onRefresh();
+          await api.startRun(targetProjectId);
+          await onRefresh(targetProjectId);
           onNavigate('worklist');
           return;
         } finally {
@@ -336,7 +400,7 @@ export function UploadInventoryPage({
     setError(null);
     try {
       await api.startRun(project.id);
-      await onRefresh();
+      await onRefresh(project.id);
       onNavigate('worklist');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Processing failed.');
@@ -350,10 +414,26 @@ export function UploadInventoryPage({
     setError(null);
     try {
       await api.loadSyntheticDemo(project.id);
-      await onRefresh();
+      await onRefresh(project.id);
       await loadPanels();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load synthetic fixtures.');
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  async function handleClearSynthetic() {
+    setRunning(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const res = await api.clearSyntheticDocuments(project.id);
+      setBanner(`Cleared ${res.removed_documents} synthetic NH-753B fixture document(s) from this project.`);
+      await onRefresh(project.id);
+      await loadPanels();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to clear synthetic fixtures.');
     } finally {
       setRunning(false);
     }
@@ -371,6 +451,17 @@ export function UploadInventoryPage({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {canUpload && hasSyntheticFixtures && (
+            <button
+              type="button"
+              disabled={running}
+              onClick={() => void handleClearSynthetic()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#12243A] border border-[#EF4444]/40 text-[#FCA5A5] text-xs font-medium rounded hover:border-[#EF4444] disabled:opacity-50 whitespace-nowrap"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Clear Synthetic Fixtures
+            </button>
+          )}
           <button
             type="button"
             disabled={running}
@@ -446,90 +537,142 @@ export function UploadInventoryPage({
           )}
 
           {canUpload && (
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragging(true);
-              }}
-              onDragLeave={() => setDragging(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragging(false);
-                void (async () => {
-                  const files = await collectDroppedFiles(e.dataTransfer);
-                  await handleFileArray(files);
-                })();
-              }}
-              className={`border-2 border-dashed rounded-md p-6 text-center transition-colors ${
-                dragging
-                  ? 'border-[#16C7E8] bg-[#12243A]'
-                  : 'border-[#24446B] bg-[#101F32] hover:border-[#16C7E8]/60'
-              }`}
-            >
-              <input
-                ref={inputRef}
-                type="file"
-                multiple
-                accept={ACCEPTED_FILE_EXTENSIONS}
-                className="hidden"
-                onChange={(e) => void handleFiles(e.target.files)}
-              />
-              <input
-                ref={folderInputRef}
-                type="file"
-                multiple
-                className="hidden"
-                onChange={(e) => void handleFiles(e.target.files)}
-              />
-              <Upload className="w-6 h-6 text-[#16C7E8] mx-auto mb-2" />
-              <div className="text-xs font-medium text-[#EAF2F8]">
-                {uploading
-                  ? uploadProgress || 'Uploading, hashing, and classifying DPR artifacts...'
-                  : 'Upload Local DPR Folder or Files — Scans & Runs Complete Validation Pipeline'}
+            <div className="space-y-3">
+              {/* Project Isolation Selector */}
+              <div className="bg-[#0B1525] border border-[#20334A] rounded-md p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <FolderPlus className="w-4 h-4 text-[#16C7E8] shrink-0 mt-0.5" />
+                  <div className="text-xs">
+                    <div className="font-semibold text-[#EAF2F8]">
+                      Target Workspace for Uploaded DPR
+                    </div>
+                    <div className="text-[11px] text-[#91A4B7] mt-0.5">
+                      {hasSyntheticFixtures || project.project_code === 'NH-753B'
+                        ? 'Current project contains NH-753B synthetic demo fixtures. Creating a new isolated project prevents NH-753B findings from mixing with your uploaded highway DPR.'
+                        : `Upload into a brand-new corridor project or append revisions into "${project.name}".`}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setUploadTargetMode('new_project')}
+                    className={`px-3 py-1.5 rounded border font-medium whitespace-nowrap ${
+                      uploadTargetMode === 'new_project'
+                        ? 'bg-[#14B8A6]/15 border-[#14B8A6] text-[#14B8A6]'
+                        : 'bg-[#101F32] border-[#20334A] text-[#91A4B7] hover:text-[#EAF2F8]'
+                    }`}
+                  >
+                    New Isolated Project (Recommended)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUploadTargetMode('current_project')}
+                    className={`px-3 py-1.5 rounded border font-medium whitespace-nowrap ${
+                      uploadTargetMode === 'current_project'
+                        ? 'bg-[#16C7E8]/15 border-[#16C7E8] text-[#16C7E8]'
+                        : 'bg-[#101F32] border-[#20334A] text-[#91A4B7] hover:text-[#EAF2F8]'
+                    }`}
+                  >
+                    Append to {project.project_code}
+                  </button>
+                  {uploadTargetMode === 'new_project' && (
+                    <input
+                      type="text"
+                      value={newProjectTitle}
+                      onChange={(e) => setNewProjectTitle(e.target.value)}
+                      placeholder="Optional project title (auto-detected if blank)"
+                      className="w-64 px-2.5 py-1.5 bg-[#07111F] border border-[#24446B] rounded text-xs text-[#EAF2F8] placeholder:text-[#91A4B7]/60"
+                    />
+                  )}
+                </div>
               </div>
-              <div className="text-[11px] text-[#91A4B7] mt-1">
-                Drag and drop a folder or files here, or use the buttons below · PDF · Excel (.xlsx/.xlsm/.xls) · CSV/TSV · PowerPoint (.pptx/.pptm/.ppt) · Word (.docx/.doc/.rtf) · TXT/MD
-              </div>
-              <div className="mt-3 flex flex-wrap items-center justify-center gap-2.5">
-                <label className="inline-flex items-center gap-1.5 text-xs text-[#91A4B7]">
-                  <span>Revision tag:</span>
-                  <input
-                    type="text"
-                    value={versionTag}
-                    onChange={(e) => setVersionTag(e.target.value)}
-                    placeholder="v1"
-                    className="w-20 px-2 py-1.5 bg-[#07111F] border border-[#24446B] rounded text-xs font-mono text-[#EAF2F8]"
-                  />
-                </label>
-                <button
-                  type="button"
-                  disabled={uploading || running}
-                  onClick={() => inputRef.current?.click()}
-                  className="px-4 py-1.5 bg-[#16C7E8] text-[#07111F] text-xs font-semibold rounded hover:bg-[#38D4F0] disabled:opacity-50"
-                >
-                  Select Files
-                </button>
-                <button
-                  type="button"
-                  disabled={uploading || running}
-                  onClick={() => folderInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 bg-[#12243A] border border-[#24446B] text-[#EAF2F8] text-xs font-semibold rounded hover:border-[#16C7E8] disabled:opacity-50"
-                >
-                  <FolderOpen className="w-3.5 h-3.5 text-[#16C7E8]" />
-                  Select Local Folder
-                </button>
-              </div>
-              <label className="mt-3 inline-flex items-center justify-center gap-2 text-xs text-[#C2D1DF] cursor-pointer select-none">
+
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragging(true);
+                }}
+                onDragLeave={() => setDragging(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragging(false);
+                  void (async () => {
+                    const files = await collectDroppedFiles(e.dataTransfer);
+                    await handleFileArray(files);
+                  })();
+                }}
+                className={`border-2 border-dashed rounded-md p-6 text-center transition-colors ${
+                  dragging
+                    ? 'border-[#16C7E8] bg-[#12243A]'
+                    : 'border-[#24446B] bg-[#101F32] hover:border-[#16C7E8]/60'
+                }`}
+              >
                 <input
-                  type="checkbox"
-                  checked={autoRunPipeline}
-                  onChange={(e) => setAutoRunPipeline(e.target.checked)}
-                  className="rounded border-[#24446B] bg-[#07111F] text-[#16C7E8] focus:ring-0"
+                  ref={inputRef}
+                  type="file"
+                  multiple
+                  accept={ACCEPTED_FILE_EXTENSIONS}
+                  className="hidden"
+                  onChange={(e) => void handleFiles(e.target.files)}
                 />
-                <span>
-                  Auto-run complete 6-stage technical validation pipeline immediately after scanning &amp; uploading
-                </span>
-              </label>
+                <input
+                  ref={folderInputRef}
+                  type="file"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => void handleFiles(e.target.files)}
+                />
+                <Upload className="w-6 h-6 text-[#16C7E8] mx-auto mb-2" />
+                <div className="text-xs font-medium text-[#EAF2F8]">
+                  {uploading
+                    ? uploadProgress || 'Uploading, hashing, and classifying DPR artifacts...'
+                    : 'Upload Local DPR Folder or Files — Scans & Runs Complete Validation Pipeline'}
+                </div>
+                <div className="text-[11px] text-[#91A4B7] mt-1">
+                  Drag and drop a folder or files here, or use the buttons below · PDF · Excel (.xlsx/.xlsm/.xls) · CSV/TSV · PowerPoint (.pptx/.pptm/.ppt) · Word (.docx/.doc/.rtf) · TXT/MD
+                </div>
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-2.5">
+                  <label className="inline-flex items-center gap-1.5 text-xs text-[#91A4B7]">
+                    <span>Revision tag:</span>
+                    <input
+                      type="text"
+                      value={versionTag}
+                      onChange={(e) => setVersionTag(e.target.value)}
+                      placeholder="v1"
+                      className="w-20 px-2 py-1.5 bg-[#07111F] border border-[#24446B] rounded text-xs font-mono text-[#EAF2F8]"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={uploading || running}
+                    onClick={() => inputRef.current?.click()}
+                    className="px-4 py-1.5 bg-[#16C7E8] text-[#07111F] text-xs font-semibold rounded hover:bg-[#38D4F0] disabled:opacity-50"
+                  >
+                    Select Files
+                  </button>
+                  <button
+                    type="button"
+                    disabled={uploading || running}
+                    onClick={() => folderInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 bg-[#12243A] border border-[#24446B] text-[#EAF2F8] text-xs font-semibold rounded hover:border-[#16C7E8] disabled:opacity-50"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 text-[#16C7E8]" />
+                    Select Local Folder
+                  </button>
+                </div>
+                <label className="mt-3 inline-flex items-center justify-center gap-2 text-xs text-[#C2D1DF] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={autoRunPipeline}
+                    onChange={(e) => setAutoRunPipeline(e.target.checked)}
+                    className="rounded border-[#24446B] bg-[#07111F] text-[#16C7E8] focus:ring-0"
+                  />
+                  <span>
+                    Auto-run complete 6-stage technical validation pipeline immediately after scanning &amp; uploading
+                  </span>
+                </label>
+              </div>
             </div>
           )}
 
@@ -537,16 +680,17 @@ export function UploadInventoryPage({
             projectId={project.id}
             versionTag={versionTag}
             canUpload={canUpload}
-            onImported={async (results) => {
+            resolveTargetProjectId={resolveTargetProjectIdForUpload}
+            onImported={async (results, targetProjectId) => {
               setUploadReport(results);
               setBanner(`Imported ${results.filter((r) => r.status === 'uploaded').length} file(s) from Google Drive into inventory.`);
-              await onRefresh();
+              await onRefresh(targetProjectId);
               await loadPanels();
             }}
-            onImportAndProcess={async (results) => {
+            onImportAndProcess={async (results, targetProjectId) => {
               setUploadReport(results);
-              await api.startRun(project.id);
-              await onRefresh();
+              await api.startRun(targetProjectId);
+              await onRefresh(targetProjectId);
               onNavigate('worklist');
             }}
           />

@@ -26,7 +26,7 @@ interface OverviewPageProps {
   entities?: ProjectEntityItem[];
   user: AuthUser;
   loading: boolean;
-  onRefresh: () => Promise<void>;
+  onRefresh: (overrideProjectId?: string) => Promise<void>;
   onNavigate: (tab: string, findingId?: string) => void;
 }
 
@@ -108,6 +108,21 @@ export function OverviewPage({
   const startStr = formatChainageDisplay(project.start_chainage_m);
   const endStr = formatChainageDisplay(project.end_chainage_m);
 
+  const chainageCandidatesStart: number[] = [];
+  const chainageCandidatesEnd: number[] = [];
+  for (const ent of entities) {
+    if (ent.chainage_start_m !== null) chainageCandidatesStart.push(ent.chainage_start_m);
+    if (ent.chainage_end_m !== null) chainageCandidatesEnd.push(ent.chainage_end_m);
+  }
+  for (const f of findings) {
+    if (f.chainage_start_m !== null) chainageCandidatesStart.push(f.chainage_start_m);
+    if (f.chainage_end_m !== null) chainageCandidatesEnd.push(f.chainage_end_m);
+  }
+  const fallbackStartM = chainageCandidatesStart.length > 0 ? Math.min(...chainageCandidatesStart) : 0;
+  const fallbackEndM = chainageCandidatesEnd.length > 0 ? Math.max(...chainageCandidatesEnd) : fallbackStartM + 10000;
+  const twinStartM = project.start_chainage_m ?? fallbackStartM;
+  const twinEndM = project.end_chainage_m ?? (fallbackEndM > twinStartM ? fallbackEndM : twinStartM + 10000);
+
   return (
     <div className="space-y-6">
       {/* Phase 3 Top Cinematic 3D Infrastructure Command Header */}
@@ -115,8 +130,8 @@ export function OverviewPage({
         <div className="relative h-[380px] w-full bg-[#07111F]">
           <Suspense fallback={<LoadingFallback compact title="Loading 3D Corridor Command Scene..." />}>
             <LazyCorridorTwinCanvas
-              startM={project.start_chainage_m ?? 116670}
-              endM={project.end_chainage_m ?? 172900}
+              startM={twinStartM}
+              endM={twinEndM}
               findings={findings}
               entities={entities}
               layers={{
@@ -158,7 +173,7 @@ export function OverviewPage({
                 <div>
                   <span className="text-[#91A4B7]">Project corridor: </span>
                   <span className="text-[#EAF2F8] font-medium">
-                    {project.highway_name || 'GJ/MH Border – Sagbara – Dediapada – Netrang'}
+                    {project.highway_name || 'Corridor scope pending extraction'}
                   </span>
                 </div>
                 <div className="font-mono tabular-nums">
@@ -393,8 +408,8 @@ export function OverviewPage({
           </div>
 
           <ChainageStrip
-            startM={project.start_chainage_m}
-            endM={project.end_chainage_m}
+            startM={project.start_chainage_m ?? twinStartM}
+            endM={project.end_chainage_m ?? twinEndM}
             findings={findings}
             onSelectFinding={(id) => onNavigate('finding', id)}
           />
@@ -402,7 +417,7 @@ export function OverviewPage({
       )}
 
       {/* Indian Infrastructure Visual Media Showcase */}
-      <InfrastructureGallery />
+      <InfrastructureGallery projectCode={project.project_code} />
     </div>
   );
 }

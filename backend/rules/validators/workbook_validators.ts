@@ -138,12 +138,18 @@ export function validateRC02(ctx: ValidationContext, rule: RuleDefinition): Vali
   const boqEntities = ctx.entities.filter((e) => e.kind === 'boq_item');
   const recapComponents = ctx.unattachedFacts.filter((f) => f.parameter === 'recap_component');
   const recapTotals = ctx.unattachedFacts.filter((f) => f.parameter === 'recap_total');
+  const pdfCostFacts = ctx.unattachedFacts.filter(
+    (f) =>
+      f.parameter === 'pdf_cost_item' ||
+      f.parameter === 'pdf_cost_subtotal' ||
+      f.parameter === 'pdf_cost_addon'
+  );
 
-  if (boqEntities.length === 0 && recapTotals.length === 0) {
+  if (boqEntities.length === 0 && recapTotals.length === 0 && pdfCostFacts.length === 0) {
     return {
       rule_id: rule.id,
       outcome: 'insufficient_evidence',
-      details: { reason: 'No workbook BOQ or Recap rows were extracted.' },
+      details: { reason: 'No workbook BOQ, Recap rows, or PDF cost summary tables were extracted.' },
       evidence_location_ids: [],
       findings: [],
     };
@@ -231,11 +237,205 @@ export function validateRC02(ctx: ValidationContext, rule: RuleDefinition): Vali
     }
   }
 
+  // Embedded PDF Cost Summary tables (Bill items -> Civil Cost -> GST -> Centages -> Capital Cost)
+  if (pdfCostFacts.length > 0) {
+    const byCostTable = new Map<string, typeof pdfCostFacts>();
+    for (const f of pdfCostFacts) {
+      const tid = String(f.normalisation_metadata?.table_id || 'default');
+      const key = `${f.document_id}::${tid}`;
+      const arr = byCostTable.get(key) || [];
+      arr.push(f);
+      byCostTable.set(key, arr);
+    }
+
+    const seenPdfCostSig = new Map<string, ValidatorFindingCandidate>();
+    const unitMultiplier = (u: string | null) => (u === 'Lakhs' ? 100_000 : 10_000_000);
+
+    const recordPdfCostMismatch = (
+      sig: string,
+      title: string,
+      description: string,
+      computed: Decimal,
+      stated: Decimal,
+      unit: string,
+      evidenceLocs: string[],
+      minConf: number,
+      meta: { source_a: Record<string, unknown>; source_b: Record<string, unknown> }
+    ) => {
+      const diffUnit = computed.minus(stated).abs();
+      const diffInr = diffUnit.mul(unitMultiplier(unit));
+      const existing = seenPdfCostSig.get(sig);
+      if (existing) {
+        for (const loc of evidenceLocs) {
+          if (!existing.evidence_location_ids.includes(loc)) existing.evidence_location_ids.push(loc);
+        }
+        return;
+      }
+      const severity = diffInr.gt(10_000_000) ? 'critical' : diffInr.gt(500_000) ? 'major' : 'minor';
+      const cand: ValidatorFindingCandidate = {
+        title,
+        description,
+        severity_override: severity,
+        chainage_start_m: ctx.project.start_chainage_m,
+        chainage_end_m: ctx.project.end_chainage_m,
+        compared_values: {
+          ...meta,
+          delta: {
+            [`difference_${unit.toLowerCase()}`]: Number(computed.minus(stated).toFixed(2)),
+            difference_inr: Number(diffInr.toFixed(2)),
+          },
+        },
+        evidence_location_ids: evidenceLocs,
+        entity_ids: [],
+        min_confidence: minConf,
+        direct_cost_delta_inr: diffInr.toFixed(2),
+        suggested_action:
+          'Verify whether bill item rounding or unstated decimal precision accounts for the difference against the summary subtotal.',
+      };
+      seenPdfCostSig.set(sig, cand);
+      findings.push(cand);
+    };
+
+    for (const [, tableFacts] of byCostTable) {
+      const docName = ctx.documents.find((d) => d.id === tableFacts[0].document_id)?.filename || 'DPR PDF';
+      const billItems = tableFacts.filter((f) => f.parameter === 'pdf_cost_item' && f.value_decimal);
+      const subtotals = tableFacts.filter((f) => f.parameter === 'pdf_cost_subtotal' && f.value_decimal);
+      const addons = tableFacts.filter((f) => f.parameter === 'pdf_cost_addon' && f.value_decimal);
+      const tableUnit = subtotals[0]?.unit || billItems[0]?.unit || 'Cr';
+      const tolUnit = new Decimal('0.005');
+
+      const civilSub = subtotals.find((s) => s.normalisation_metadata?.cost_stage === 'civil_cost');
+      if (billItems.length >= 2 && civilSub) {
+        checks += 1;
+        checkedLocs.push(civilSub.source_location_id);
+        // Deduplicate by bill_code within same table just in case
+        const uniqueBills = new Map<string, (typeof billItems)[number]>();
+        for (const b of billItems) {
+          const code = String(b.normalisation_metadata?.bill_code || b.value_text || b.id);
+          if (!uniqueBills.has(code)) uniqueBills.set(code, b);
+        }
+        const billsList = Array.from(uniqueBills.values());
+        const billSum = billsList.reduce((acc, b) => acc.plus(b.value_decimal!), new Decimal(0));
+        const statedCivil = new Decimal(civilSub.value_decimal!);
+        const diff = billSum.minus(statedCivil).abs();
+        if (diff.gt(tolUnit)) {
+          recordPdfCostMismatch(
+            `civil:${billSum.toFixed(2)}:${statedCivil.toFixed(2)}`,
+            `Cost summary Bill items sum (${billSum.toFixed(2)} ${tableUnit}) differs from stated Civil Cost (${statedCivil.toFixed(2)} ${tableUnit})`,
+            `In ${docName}, summing ${billsList.length} Bill rows yields ${billSum.toFixed(2)} ${tableUnit}, whereas the stated "${civilSub.raw_text}" is ${statedCivil.toFixed(2)} ${tableUnit} (variance of ${diff.toFixed(2)} ${tableUnit}).`,
+            billSum,
+            statedCivil,
+            tableUnit,
+            [civilSub.source_location_id, ...billsList.slice(0, 4).map((b) => b.source_location_id)],
+            Math.min(civilSub.confidence, ...billsList.map((b) => b.confidence)),
+            {
+              source_a: {
+                document: docName,
+                bill_count: billsList.length,
+                computed_bill_sum: billSum.toNumber(),
+                unit: tableUnit,
+              },
+              source_b: {
+                document: docName,
+                stated_civil_cost: statedCivil.toNumber(),
+                raw_text: civilSub.raw_text,
+                unit: tableUnit,
+              },
+            }
+          );
+        }
+      }
+
+      const gstSub = subtotals.find((s) => s.normalisation_metadata?.cost_stage === 'gst_subtotal');
+      const gstAddon = addons.find((a) => /gst/i.test(a.raw_text));
+      if (civilSub && gstAddon && gstSub) {
+        checks += 1;
+        checkedLocs.push(gstSub.source_location_id);
+        const computedGstSub = new Decimal(civilSub.value_decimal!).plus(gstAddon.value_decimal!);
+        const statedGstSub = new Decimal(gstSub.value_decimal!);
+        if (computedGstSub.minus(statedGstSub).abs().gt(tolUnit)) {
+          recordPdfCostMismatch(
+            `gst:${computedGstSub.toFixed(2)}:${statedGstSub.toFixed(2)}`,
+            `Civil Cost + GST (${computedGstSub.toFixed(2)} ${tableUnit}) differs from stated GST Subtotal (${statedGstSub.toFixed(2)} ${tableUnit})`,
+            `In ${docName}, Civil Cost (${civilSub.value_decimal}) + GST (${gstAddon.value_decimal}) = ${computedGstSub.toFixed(2)} ${tableUnit}, while "${gstSub.raw_text}" states ${statedGstSub.toFixed(2)} ${tableUnit}.`,
+            computedGstSub,
+            statedGstSub,
+            tableUnit,
+            [civilSub.source_location_id, gstAddon.source_location_id, gstSub.source_location_id],
+            Math.min(civilSub.confidence, gstAddon.confidence, gstSub.confidence),
+            {
+              source_a: { document: docName, computed_civil_plus_gst: computedGstSub.toNumber(), unit: tableUnit },
+              source_b: { document: docName, stated_gst_subtotal: statedGstSub.toNumber(), raw_text: gstSub.raw_text, unit: tableUnit },
+            }
+          );
+        }
+      }
+
+      const centSub = subtotals.find((s) => s.normalisation_metadata?.cost_stage === 'centages_total');
+      const nonGstCentages = addons.filter(
+        (a) => a.normalisation_metadata?.cost_stage === 'centages_or_gst_addon' && !/gst/i.test(a.raw_text)
+      );
+      if (gstSub && centSub && nonGstCentages.length >= 2) {
+        checks += 1;
+        checkedLocs.push(centSub.source_location_id);
+        const computedCent = nonGstCentages.reduce(
+          (acc, a) => acc.plus(a.value_decimal!),
+          new Decimal(gstSub.value_decimal!)
+        );
+        const statedCent = new Decimal(centSub.value_decimal!);
+        if (computedCent.minus(statedCent).abs().gt(tolUnit)) {
+          recordPdfCostMismatch(
+            `cent:${computedCent.toFixed(2)}:${statedCent.toFixed(2)}`,
+            `GST Subtotal + Centages (${computedCent.toFixed(2)} ${tableUnit}) differs from stated Total with Centages (${statedCent.toFixed(2)} ${tableUnit})`,
+            `In ${docName}, adding ${nonGstCentages.length} centage items to ${gstSub.value_decimal} yields ${computedCent.toFixed(2)} ${tableUnit}, vs stated ${statedCent.toFixed(2)} ${tableUnit}.`,
+            computedCent,
+            statedCent,
+            tableUnit,
+            [centSub.source_location_id, gstSub.source_location_id, ...nonGstCentages.slice(0, 3).map((a) => a.source_location_id)],
+            Math.min(centSub.confidence, gstSub.confidence),
+            {
+              source_a: { document: docName, computed_with_centages: computedCent.toNumber(), unit: tableUnit },
+              source_b: { document: docName, stated_centages_total: statedCent.toNumber(), raw_text: centSub.raw_text, unit: tableUnit },
+            }
+          );
+        }
+      }
+
+      const capSub = subtotals.find((s) => s.normalisation_metadata?.cost_stage === 'capital_cost');
+      const postAddons = addons.filter((a) => a.normalisation_metadata?.cost_stage === 'post_centages_addon');
+      if (centSub && capSub && postAddons.length >= 1) {
+        checks += 1;
+        checkedLocs.push(capSub.source_location_id);
+        const computedCap = postAddons.reduce(
+          (acc, a) => acc.plus(a.value_decimal!),
+          new Decimal(centSub.value_decimal!)
+        );
+        const statedCap = new Decimal(capSub.value_decimal!);
+        if (computedCap.minus(statedCap).abs().gt(tolUnit)) {
+          recordPdfCostMismatch(
+            `cap:${computedCap.toFixed(2)}:${statedCap.toFixed(2)}`,
+            `Centages Total + LA/Utility add-ons (${computedCap.toFixed(2)} ${tableUnit}) differs from stated Capital Cost (${statedCap.toFixed(2)} ${tableUnit})`,
+            `In ${docName}, Total including Centages (${centSub.value_decimal}) plus ${postAddons.length} post-centages items equals ${computedCap.toFixed(2)} ${tableUnit}, whereas "${capSub.raw_text}" states ${statedCap.toFixed(2)} ${tableUnit}.`,
+            computedCap,
+            statedCap,
+            tableUnit,
+            [capSub.source_location_id, centSub.source_location_id, ...postAddons.map((a) => a.source_location_id)],
+            Math.min(capSub.confidence, centSub.confidence),
+            {
+              source_a: { document: docName, computed_capital_cost: computedCap.toNumber(), unit: tableUnit },
+              source_b: { document: docName, stated_capital_cost: statedCap.toNumber(), raw_text: capSub.raw_text, unit: tableUnit },
+            }
+          );
+        }
+      }
+    }
+  }
+
   if (checks === 0) {
     return {
       rule_id: rule.id,
       outcome: 'insufficient_evidence',
-      details: { reason: 'No complete quantity × rate × amount rows or Recap totals were extracted.' },
+      details: { reason: 'No complete quantity × rate × amount rows, Recap totals, or PDF cost summary subtotals were extracted.' },
       evidence_location_ids: [],
       findings: [],
     };

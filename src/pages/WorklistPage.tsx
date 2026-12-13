@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -53,6 +53,16 @@ export function WorklistPage({
   const [chainageMin, setChainageMin] = useState<string>('');
   const [chainageMax, setChainageMax] = useState<string>('');
   const [sortBy, setSortBy] = useState<'severity' | 'cost_at_risk' | 'chainage'>('severity');
+
+  useEffect(() => {
+    setSeverityFilter('');
+    setStatusFilter('');
+    setRuleFilter('');
+    setDocFilter('');
+    setEntityFilter('');
+    setChainageMin('');
+    setChainageMax('');
+  }, [project.id]);
 
   const uniqueRules = useMemo(
     () => Array.from(new Set(findings.map((f) => f.rule_id))).sort(),

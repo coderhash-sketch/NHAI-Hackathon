@@ -5,6 +5,7 @@ import { validateRB01, validateRB02, validateRB03, validateRB04 } from './valida
 import { validateRC01, validateRC02, validateRC03 } from './validators/workbook_validators.ts';
 import { validateRD01, validateRD02 } from './validators/completeness_validators.ts';
 import { validateManualReferenceRule, validateRE01 } from './validators/technical_validators.ts';
+import { validateRF01, validateRF02, validateRF03 } from './validators/report_validators.ts';
 
 type ValidatorFn = (ctx: ValidationContext, rule: RuleDefinition) => ValidatorOutput;
 
@@ -24,6 +25,9 @@ const VALIDATOR_REGISTRY: Record<string, ValidatorFn> = {
   'R-E01': validateRE01,
   'R-E02': validateManualReferenceRule,
   'R-E03': validateManualReferenceRule,
+  'R-F01': validateRF01,
+  'R-F02': validateRF02,
+  'R-F03': validateRF03,
 };
 
 export function executeRuleEngine(ctx: ValidationContext, rules: RuleDefinition[]): ValidatorOutput[] {

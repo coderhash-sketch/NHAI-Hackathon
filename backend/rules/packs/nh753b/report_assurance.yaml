@@ -1,0 +1,53 @@
+rules:
+  - id: R-F01
+    version: 1
+    category: F
+    coverage_status: automated
+    title: "Stated project corridor length is consistent across DPR sections and chainage bounds"
+    description: "Compares narrative total project length statements across DPR chapters and reconciles them against configured corridor chainage bounds."
+    applies_to:
+      - dpr_reference
+    inputs:
+      source: report
+      parameters:
+        - project_length_stated
+    tolerance:
+      metres: 10
+    clause_reference: "DPR Executive Summary vs Technical Chapters Corridor Length Consistency"
+    default_severity: major
+    approval_status: approved
+
+  - id: R-F02
+    version: 1
+    category: F
+    coverage_status: automated
+    title: "DPR title mandate aligns with proposed carriageway lane configuration"
+    description: "Checks whether the highway lane configuration stated in the project title/mandate header matches the carriageway standard proposed in widening design chapters."
+    applies_to:
+      - dpr_reference
+    inputs:
+      source: report
+      parameters:
+        - lane_config_claim
+    tolerance: null
+    clause_reference: "Consultancy Scope Mandate vs Proposed Cross-Section Configuration"
+    default_severity: critical
+    approval_status: approved
+
+  - id: R-F03
+    version: 1
+    category: F
+    coverage_status: automated
+    title: "Narrative structure summary counts reconcile across chapters and structure schedules"
+    description: "Verifies consistency of bridge/culvert counts stated in narrative summaries against repeated chapters and extracted detailed structure schedules."
+    applies_to:
+      - bridge
+      - culvert
+    inputs:
+      source: report
+      parameters:
+        - summary_structure_count
+    tolerance: null
+    clause_reference: "CD Structures Inventory Consistency"
+    default_severity: minor
+    approval_status: approved

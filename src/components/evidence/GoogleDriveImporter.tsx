@@ -32,11 +32,14 @@ interface GoogleDriveImporterProps {
   projectId: string;
   versionTag: string;
   canUpload: boolean;
+  resolveTargetProjectId?: (files: File[]) => Promise<string>;
   onImported: (
-    results: Array<{ status: string; filename: string; warning?: string; error?: { message: string } }>
+    results: Array<{ status: string; filename: string; warning?: string; error?: { message: string } }>,
+    targetProjectId: string
   ) => Promise<void>;
   onImportAndProcess?: (
-    results: Array<{ status: string; filename: string; warning?: string; error?: { message: string } }>
+    results: Array<{ status: string; filename: string; warning?: string; error?: { message: string } }>,
+    targetProjectId: string
   ) => Promise<void>;
 }
 
@@ -44,6 +47,7 @@ export function GoogleDriveImporter({
   projectId,
   versionTag,
   canUpload,
+  resolveTargetProjectId,
   onImported,
   onImportAndProcess,
 }: GoogleDriveImporterProps) {
@@ -239,13 +243,17 @@ export function GoogleDriveImporter({
         downloadedFiles.push(fileObj);
       }
 
+      const targetProjectId = resolveTargetProjectId
+        ? await resolveTargetProjectId(downloadedFiles)
+        : projectId;
+
       // Upload in batches of 5 so large DPR folders never exceed multipart count limits
       const batchSize = 5;
       for (let idx = 0; idx < downloadedFiles.length; idx += batchSize) {
         const batch = downloadedFiles.slice(idx, idx + batchSize);
         const end = Math.min(idx + batchSize, downloadedFiles.length);
         setProgressText(`Ingesting & classifying files ${idx + 1}–${end} of ${downloadedFiles.length}...`);
-        const res = await api.uploadDocuments(projectId, batch, versionTag);
+        const res = await api.uploadDocuments(targetProjectId, batch, versionTag);
         if (Array.isArray(res.results)) {
           aggregatedResults.push(...res.results);
         }
@@ -253,9 +261,9 @@ export function GoogleDriveImporter({
 
       if (runAfterImport && onImportAndProcess) {
         setProgressText('Running deterministic DPR extraction & validation pipeline...');
-        await onImportAndProcess(aggregatedResults);
+        await onImportAndProcess(aggregatedResults, targetProjectId);
       } else {
-        await onImported(aggregatedResults);
+        await onImported(aggregatedResults, targetProjectId);
       }
       setProgressText(null);
     } catch (err) {

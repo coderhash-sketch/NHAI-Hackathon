@@ -5,6 +5,7 @@ import type { UserRole } from '../../core/security.ts';
 import { listProjectAuditEvents } from '../../services/audit.ts';
 import {
   addOrUpdateProjectMember,
+  clearSyntheticDocumentsFromProject,
   createProject,
   getProjectDetail,
   listAccessibleProjects,
@@ -39,6 +40,16 @@ export function createProjectsRouter(db: DatabaseSync): Router {
       requireProjectAccess(db, req.params.projectId, req.user!, 'view_project');
       const project = getProjectDetail(db, req.params.projectId);
       res.json(project);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/projects/:projectId/clear-synthetic', auth, (req: AuthedRequest, res, next) => {
+    try {
+      requireProjectAccess(db, req.params.projectId, req.user!, 'upload_document');
+      const result = clearSyntheticDocumentsFromProject(db, req.params.projectId, req.user!.id);
+      res.json(result);
     } catch (err) {
       next(err);
     }

@@ -38,7 +38,6 @@ import type { LightingPreset } from '../components/3d/SceneLighting';
 import type { TrafficDensity } from '../components/3d/TrafficSystem';
 import {
   chainageToZ,
-  DEMO_CHAINAGES_M,
   type CorridorSectionSpec,
   type DigitalTwinLayers,
 } from '../components/3d/ChainageVisualization';
@@ -85,8 +84,39 @@ export function DigitalTwinPage({
     setMode(initialMode);
   }, [initialMode]);
 
-  const startM = project?.start_chainage_m ?? 116670;
-  const endM = project?.end_chainage_m ?? 172900;
+  const inferredBounds = useMemo(() => {
+    const starts: number[] = [];
+    const ends: number[] = [];
+    for (const ent of entities) {
+      if (ent.chainage_start_m !== null) starts.push(ent.chainage_start_m);
+      if (ent.chainage_end_m !== null) ends.push(ent.chainage_end_m);
+    }
+    for (const f of findings) {
+      if (f.chainage_start_m !== null) starts.push(f.chainage_start_m);
+      if (f.chainage_end_m !== null) ends.push(f.chainage_end_m);
+    }
+    const minS = starts.length > 0 ? Math.min(...starts) : 0;
+    const maxE = ends.length > 0 ? Math.max(...ends) : minS + 10000;
+    const s = project?.start_chainage_m ?? minS;
+    const e = project?.end_chainage_m ?? (maxE > s ? maxE : s + 10000);
+    return { startM: s, endM: e > s ? e : s + 10000 };
+  }, [project?.start_chainage_m, project?.end_chainage_m, entities, findings]);
+
+  const startM = inferredBounds.startM;
+  const endM = inferredBounds.endM;
+
+  const chainageStops = useMemo(() => {
+    const count = 8;
+    const span = Math.max(100, endM - startM);
+    const stops: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const val = i === count - 1 ? endM : Math.round((startM + (span * i) / (count - 1)) / 10) * 10;
+      if (stops.length === 0 || stops[stops.length - 1] !== val) {
+        stops.push(val);
+      }
+    }
+    return stops;
+  }, [startM, endM]);
 
   // Digital Twin state
   const [layers, setLayers] = useState<DigitalTwinLayers>({
@@ -100,6 +130,13 @@ export function DigitalTwinPage({
   const [selectedSection, setSelectedSection] = useState<CorridorSectionSpec | null>(null);
   const [selectedEntity, setSelectedEntity] = useState<ProjectEntityItem | null>(null);
   const [activeChainageM, setActiveChainageM] = useState<number | null>(startM);
+
+  useEffect(() => {
+    setSelectedFinding(null);
+    setSelectedSection(null);
+    setSelectedEntity(null);
+    setActiveChainageM(startM);
+  }, [project?.id, startM]);
   const [twinCamSeq, setTwinCamSeq] = useState(1);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset | null>({
     position: [44, 24, 52],
@@ -372,7 +409,7 @@ export function DigitalTwinPage({
           <p className="text-xs text-[#91A4B7] mt-0.5">
             {project
               ? `${project.name} (${project.project_code}) · Ch. ${formatChainageDisplay(startM)} to ${formatChainageDisplay(endM)}`
-              : 'NH-753B Illustrative Chainage Reference (Ch. 116+670 to 172+900)'}
+              : 'Corridor Illustrative Chainage Reference'}
           </p>
         </div>
 
@@ -531,7 +568,7 @@ export function DigitalTwinPage({
                         <span className="text-[11px] text-[#91A4B7] whitespace-nowrap mr-1">
                           Chainage:
                         </span>
-                        {DEMO_CHAINAGES_M.map((m) => (
+                        {chainageStops.map((m) => (
                           <button
                             key={m}
                             type="button"
@@ -1014,7 +1051,9 @@ export function DigitalTwinPage({
         <div className="fixed inset-0 z-50 bg-[#07111F] flex flex-col">
           <div className="px-5 py-3 border-b border-[#20334A] bg-[#0B1525] flex items-center justify-between gap-4">
             <div>
-              <div className="text-[11px] font-mono text-[#16C7E8]">NH-753B 3D Corridor Twin</div>
+              <div className="text-[11px] font-mono text-[#16C7E8]">
+                {project?.project_code || 'Corridor'} 3D Corridor Twin
+              </div>
               <h3 className="text-sm font-bold text-[#EAF2F8]">
                 {project ? `${project.name} (${project.project_code})` : 'Corridor Digital Twin'}
               </h3>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   FolderKanban,
@@ -80,6 +80,9 @@ export default function App() {
 
   const reducedMotion = prefersReducedMotion();
 
+  const selectedProjectIdRef = useRef<string>('');
+  selectedProjectIdRef.current = selectedProjectId;
+
   const loadProjectData = useCallback(async (projectId: string) => {
     if (!projectId) return;
     setLoadingProject(true);
@@ -100,18 +103,23 @@ export default function App() {
     }
   }, []);
 
-  const refreshAll = useCallback(async () => {
-    const res = await api.listProjects();
-    setProjects(res.projects);
-    const targetId =
-      selectedProjectId && res.projects.some((p) => p.id === selectedProjectId)
-        ? selectedProjectId
-        : res.projects[0]?.id || '';
-    if (targetId) {
-      setSelectedProjectId(targetId);
-      await loadProjectData(targetId);
-    }
-  }, [loadProjectData, selectedProjectId]);
+  const refreshAll = useCallback(
+    async (overrideProjectId?: string) => {
+      const res = await api.listProjects();
+      setProjects(res.projects);
+      const preferredId = overrideProjectId ?? selectedProjectIdRef.current;
+      const targetId =
+        preferredId && res.projects.some((p) => p.id === preferredId)
+          ? preferredId
+          : res.projects[0]?.id || '';
+      if (targetId) {
+        selectedProjectIdRef.current = targetId;
+        setSelectedProjectId(targetId);
+        await loadProjectData(targetId);
+      }
+    },
+    [loadProjectData]
+  );
 
   useEffect(() => {
     if (!user) return;
@@ -137,7 +145,7 @@ export default function App() {
       setNewEndM('');
       setSelectedProjectId(created.id);
       setTab('overview');
-      await refreshAll();
+      await refreshAll(created.id);
     } catch (err) {
       setProjectError(err instanceof Error ? err.message : 'Unable to create project.');
     }

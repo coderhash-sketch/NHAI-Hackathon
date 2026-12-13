@@ -182,6 +182,144 @@ export function buildValidationContext(db: DatabaseSync, projectId: string): Val
   };
 }
 
+function inferAndSyncProjectMetadataFromDocuments(db: DatabaseSync, projectId: string): void {
+  const proj = db
+    .prepare('SELECT id, name, project_code, highway_name, start_chainage_m, end_chainage_m FROM projects WHERE id = ?')
+    .get(projectId) as
+    | {
+        id: string;
+        name: string;
+        project_code: string;
+        highway_name: string | null;
+        start_chainage_m: number | null;
+        end_chainage_m: number | null;
+      }
+    | undefined;
+  if (!proj) return;
+
+  const updates: string[] = [];
+  const params: Array<string | number> = [];
+
+  // Infer highway_name & project_code from corridor_title_hint if missing
+  if (!proj.highway_name || proj.project_code === 'DPR-AUTO') {
+    const hintRow = db
+      .prepare(`
+        SELECT value_text, normalisation_metadata
+        FROM facts
+        WHERE project_id = ? AND parameter = 'corridor_title_hint'
+        ORDER BY created_at ASC
+        LIMIT 1
+      `)
+      .get(projectId) as { value_text: string | null; normalisation_metadata: string } | undefined;
+
+    if (hintRow?.value_text) {
+      if (!proj.highway_name) {
+        updates.push('highway_name = ?');
+        params.push(hintRow.value_text);
+      }
+      if (proj.project_code === 'DPR-AUTO') {
+        const meta = JSON.parse(hintRow.normalisation_metadata || '{}') as { highway_code?: string | null };
+        if (meta.highway_code) {
+          updates.push('project_code = ?');
+          params.push(meta.highway_code);
+        } else {
+          const tokens = hintRow.value_text
+            .replace(/[^A-Za-z0-9\s-]/g, ' ')
+            .trim()
+            .split(/\s+/)
+            .filter(Boolean);
+          const candidate3 = tokens.slice(0, 3).join('-').toUpperCase();
+          const shortCode =
+            candidate3.length <= 28
+              ? candidate3
+              : tokens.slice(0, 2).join('-').toUpperCase().slice(0, 28);
+          if (shortCode.length >= 3) {
+            updates.push('project_code = ?');
+            params.push(shortCode);
+          }
+        }
+      }
+      if (proj.name.startsWith('DPR Review') || proj.name === 'Uploaded DPR Review') {
+        updates.push('name = ?');
+        params.push(`${hintRow.value_text} DPR Review`);
+      }
+    }
+  }
+
+  // Infer chainage bounds from resolved TCS / section entities when unset
+  if (proj.start_chainage_m === null || proj.end_chainage_m === null) {
+    const tcsBounds = db
+      .prepare(`
+        SELECT MIN(pe.start_chainage_m) AS min_s, MAX(pe.end_chainage_m) AS max_e, COUNT(*) AS cnt
+        FROM project_entities pe
+        WHERE pe.project_id = ?
+          AND pe.kind = 'section'
+          AND pe.start_chainage_m IS NOT NULL
+          AND pe.end_chainage_m IS NOT NULL
+          AND pe.end_chainage_m > pe.start_chainage_m
+          AND EXISTS (
+            SELECT 1 FROM facts f
+            WHERE f.entity_id = pe.id AND (f.parameter = 'tcs_number' OR f.normalisation_metadata LIKE '%"tcs_table"%')
+          )
+      `)
+      .get(projectId) as { min_s: number | null; max_e: number | null; cnt: number } | undefined;
+
+    const statedLenRow = db
+      .prepare(`
+        SELECT value_integer
+        FROM facts
+        WHERE project_id = ? AND parameter = 'project_length_stated' AND value_integer IS NOT NULL
+        ORDER BY created_at ASC
+        LIMIT 1
+      `)
+      .get(projectId) as { value_integer: number } | undefined;
+
+    let inferredStart: number | null = null;
+    let inferredEnd: number | null = null;
+
+    if (tcsBounds && tcsBounds.cnt > 0 && tcsBounds.min_s !== null && tcsBounds.max_e !== null && tcsBounds.max_e > tcsBounds.min_s) {
+      inferredStart = tcsBounds.min_s;
+      inferredEnd = tcsBounds.max_e;
+    } else if (statedLenRow?.value_integer && statedLenRow.value_integer > 100) {
+      inferredStart = 0;
+      inferredEnd = statedLenRow.value_integer;
+    } else {
+      const anyBounds = db
+        .prepare(`
+          SELECT MIN(start_chainage_m) AS min_s, MAX(end_chainage_m) AS max_e
+          FROM project_entities
+          WHERE project_id = ?
+            AND start_chainage_m IS NOT NULL
+            AND end_chainage_m IS NOT NULL
+            AND end_chainage_m > start_chainage_m
+            AND end_chainage_m <= 1000000
+        `)
+        .get(projectId) as { min_s: number | null; max_e: number | null } | undefined;
+      if (anyBounds && anyBounds.min_s !== null && anyBounds.max_e !== null && anyBounds.max_e > anyBounds.min_s) {
+        inferredStart = anyBounds.min_s;
+        inferredEnd = anyBounds.max_e;
+      }
+    }
+
+    if (inferredStart !== null && inferredEnd !== null && inferredEnd > inferredStart) {
+      if (proj.start_chainage_m === null) {
+        updates.push('start_chainage_m = ?');
+        params.push(inferredStart);
+      }
+      if (proj.end_chainage_m === null) {
+        updates.push('end_chainage_m = ?');
+        params.push(inferredEnd);
+      }
+    }
+  }
+
+  if (updates.length > 0) {
+    updates.push('updated_at = ?');
+    params.push(nowIso(), projectId);
+    db.prepare(`UPDATE projects SET ${updates.join(', ')} WHERE id = ?`).run(...params);
+  }
+}
+
 export async function runProjectPipeline(
   db: DatabaseSync,
   params: {
@@ -189,6 +327,7 @@ export async function runProjectPipeline(
     actorUserId: string;
     rulePackName?: string;
     uploadDir?: string;
+    forceReparse?: boolean;
   }
 ) {
   const pack = loadRulePack(params.rulePackName || 'nh753b');
@@ -246,7 +385,7 @@ export async function runProjectPipeline(
   try {
     const tParse0 = Date.now();
     const docs = db
-      .prepare('SELECT id, filename, storage_key, document_type, mime_type, parse_status FROM documents WHERE project_id = ?')
+      .prepare('SELECT id, filename, storage_key, document_type, mime_type, parse_status, version_tag FROM documents WHERE project_id = ?')
       .all(params.projectId) as Array<{
       id: string;
       filename: string;
@@ -254,13 +393,24 @@ export async function runProjectPipeline(
       document_type: string;
       mime_type: string;
       parse_status: string;
+      version_tag: string | null;
     }>;
 
     for (const doc of docs) {
       const existingFacts = (
         db.prepare('SELECT COUNT(*) AS cnt FROM facts WHERE document_id = ?').get(doc.id) as { cnt: number }
       ).cnt;
-      if (doc.parse_status === 'parsed' && existingFacts > 0) {
+      const isLegacyReportPdf =
+        !doc.version_tag?.includes('synthetic') &&
+        doc.mime_type === 'application/pdf' &&
+        (doc.document_type === 'report' || doc.document_type === 'supporting_technical') &&
+        (
+          db
+            .prepare(`SELECT COUNT(*) AS cnt FROM facts WHERE document_id = ? AND normalisation_metadata LIKE '%"table_role"%'`)
+            .get(doc.id) as { cnt: number }
+        ).cnt === 0;
+
+      if (!params.forceReparse && !isLegacyReportPdf && doc.parse_status === 'parsed' && existingFacts > 0) {
         docDiagnostics.push({
           document_id: doc.id,
           filename: doc.filename,
@@ -317,6 +467,7 @@ export async function runProjectPipeline(
     // Stage 3 & 4: Normalise & Resolve entities
     const tRes0 = Date.now();
     const resolution = resolveProjectEntities(db, params.projectId);
+    inferAndSyncProjectMetadataFromDocuments(db, params.projectId);
     const resolveMs = Date.now() - tRes0;
 
     // Stage 5: Validate deterministically

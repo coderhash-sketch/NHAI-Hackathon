@@ -176,12 +176,32 @@ export function classifyDocumentWithConfidence(params: {
     add('presentation', 0.65, 'filename:presentation');
   }
 
-  // Main DPR Report
-  if (name.includes('dpr') || name.includes('main_report') || name.includes('main report') || name.includes('vol')) {
+  // Main DPR Report (including Feasibility / Detailed Project Reports downloaded from NHAI/MoRTH/state PWDs)
+  if (
+    name.includes('dpr') ||
+    name.includes('main_report') ||
+    name.includes('main report') ||
+    name.includes('volume') ||
+    name.includes('vol-') ||
+    name.includes('vol_') ||
+    name.includes('feasibility') ||
+    /\b(?:nh|sh|mdr)[-_]?\d+/i.test(name)
+  ) {
     add('report', 0.45, 'filename:dpr_report');
   }
-  if (text.includes('detailed project report') || text.includes('executive summary') || sheets.includes('summary')) {
+  if (
+    text.includes('detailed project report') ||
+    text.includes('feasibility study') ||
+    text.includes('executive summary') ||
+    text.includes('salient features') ||
+    text.includes('typical cross') ||
+    text.includes('summary of cost') ||
+    sheets.includes('summary')
+  ) {
     add('report', 0.45, 'text:dpr_report');
+  }
+  if (/\b(?:km\.?|ch\.?)\s*\d+\+\d+/.test(text) && (text.includes('carriageway') || text.includes('culvert') || text.includes('bridge') || text.includes('alignment'))) {
+    add('report', 0.25, 'text:highway_corridor_markers');
   }
 
   let bestType: DocumentType = 'unknown';

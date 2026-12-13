@@ -45,6 +45,15 @@ export function validateRD01(ctx: ValidationContext, rule: RuleDefinition): Vali
     : ['report', 'schedule_a', 'schedule_c', 'schedule_d', 'tcs_drawing', 'traffic_survey', 'pavement_design'];
 
   const presentTypes = new Set(ctx.documents.map((d) => d.document_type));
+  const hasEmbeddedTcs = ctx.entities.some(
+    (e) =>
+      (e.document_type === 'report' || e.document_type === 'supporting_technical') &&
+      e.facts.some((f) => f.normalisation_metadata?.table_role === 'tcs_table' || f.parameter === 'tcs_number')
+  );
+  const hasEmbeddedCost = ctx.unattachedFacts.some(
+    (f) => f.parameter === 'pdf_cost_item' || f.parameter === 'pdf_cost_subtotal'
+  );
+
   const missingCore = requiredTypes.filter((t) => !presentTypes.has(t));
   const missingRecommended = recommendedTypes.filter((t) => !presentTypes.has(t));
   const failedDocs = ctx.documents.filter((d) => d.parse_status === 'failed');
@@ -66,27 +75,40 @@ export function validateRD01(ctx: ValidationContext, rule: RuleDefinition): Vali
 
   const findings: ValidatorFindingCandidate[] = [];
   if (missingCore.length > 0) {
+    const embeddedNotes: string[] = [];
+    if (hasEmbeddedTcs && missingCore.includes('tcs_schedule')) {
+      embeddedNotes.push('embedded TCS tables extracted from Main Report PDF');
+    }
+    if (hasEmbeddedCost && missingCore.includes('workbook')) {
+      embeddedNotes.push('embedded Cost Summary tables extracted from Main Report PDF');
+    }
+    const embeddedClause =
+      embeddedNotes.length > 0
+        ? ` Note: ${embeddedNotes.join(' and ')} were validated directly, though standalone schedule/BOQ files were not uploaded separately.`
+        : '';
+
     findings.push({
-      title: `DPR Package Incomplete: Missing ${missingCore.join(', ')}`,
-      description: `Core DPR validation input(s) missing from project inventory: ${missingCore.join(', ')}. Downstream reconciliation rules depending on these schedules may abstain.`,
-      severity_override: 'major',
+      title: `DPR Package Incomplete: Missing standalone ${missingCore.join(', ')}`,
+      description: `Standalone core DPR validation input(s) missing from project inventory: ${missingCore.join(', ')}.${embeddedClause}`,
+      severity_override: embeddedNotes.length > 0 && missingCore.length <= 2 ? 'minor' : 'major',
       chainage_start_m: ctx.project.start_chainage_m,
       chainage_end_m: ctx.project.end_chainage_m,
       compared_values: {
         source_a: {
-          label: 'Required Core Package Types',
+          label: 'Required Standalone Package Types',
           required_types: requiredTypes,
         },
         source_b: {
           label: 'Uploaded Document Types',
           present_types: Array.from(presentTypes),
           missing_core: missingCore,
+          embedded_report_coverage: embeddedNotes,
         },
       },
       evidence_location_ids: [],
       entity_ids: [],
       min_confidence: 0.99,
-      suggested_action: `Upload the missing core DPR document(s) (${missingCore.join(', ')}) or verify document classification on the Upload & Inventory page.`,
+      suggested_action: `Upload the missing standalone DPR document(s) (${missingCore.join(', ')}) to enable cross-document schedule and detailed BOQ cell reconciliation.`,
     });
   }
 

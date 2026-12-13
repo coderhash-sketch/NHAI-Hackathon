@@ -5,20 +5,43 @@ function getFact(entity: ValidationContext['entities'][number], param: string) {
   return entity.facts.find((f) => f.parameter === param);
 }
 
+function isEmbeddedReportTcsEntity(entity: ValidationContext['entities'][number]): boolean {
+  if (entity.document_type === 'tcs_schedule') return true;
+  if (entity.document_type !== 'report' && entity.document_type !== 'supporting_technical') {
+    return false;
+  }
+  return (
+    Boolean(getFact(entity, 'tcs_number')) ||
+    entity.facts.some((f) => f.normalisation_metadata?.table_role === 'tcs_table')
+  );
+}
+
+function getEntityTableGroupKey(entity: ValidationContext['entities'][number]): string {
+  const tid = entity.facts[0]?.normalisation_metadata?.table_id;
+  return `${entity.document_id || 'doc'}::${typeof tid === 'string' && tid ? tid : 'default'}`;
+}
+
 export function validateRA01(ctx: ValidationContext, rule: RuleDefinition): ValidatorOutput {
   const tol = Number(rule.tolerance?.metres ?? 1);
   const tcsDocs = ctx.documents.filter((d) => d.document_type === 'tcs_schedule');
-  if (tcsDocs.length === 0) {
+  const embeddedTcsEntities = ctx.entities.filter(
+    (e) => e.document_type !== 'tcs_schedule' && isEmbeddedReportTcsEntity(e)
+  );
+
+  if (tcsDocs.length === 0 && embeddedTcsEntities.length === 0) {
     return {
       rule_id: rule.id,
       outcome: 'insufficient_evidence',
-      details: { reason: 'No TCS Schedule document is present in this project.' },
+      details: { reason: 'No TCS Schedule document or embedded report TCS table is present in this project.' },
       evidence_location_ids: [],
       findings: [],
     };
   }
 
-  const tcsEntities = ctx.entities.filter((e) => e.document_type === 'tcs_schedule');
+  const tcsEntities =
+    tcsDocs.length > 0
+      ? ctx.entities.filter((e) => e.document_type === 'tcs_schedule')
+      : embeddedTcsEntities;
   const unresolvedRows = tcsEntities.filter((e) => e.resolution_status === 'unresolved');
   const candidates = tcsEntities.filter(
     (e) => e.start_chainage_m !== null && e.end_chainage_m !== null && getFact(e, 'stated_length')
@@ -40,6 +63,7 @@ export function validateRA01(ctx: ValidationContext, rule: RuleDefinition): Vali
   }
 
   const findings: ValidatorFindingCandidate[] = [];
+  const seenSig = new Map<string, ValidatorFindingCandidate>();
   const checkedLocs: string[] = [];
 
   for (const ent of candidates) {
@@ -55,12 +79,21 @@ export function validateRA01(ctx: ValidationContext, rule: RuleDefinition): Vali
 
     const diff = Math.abs(stated - computed);
     if (diff > tol) {
+      const sig = `${ent.start_chainage_m}:${ent.end_chainage_m}:${stated}`;
+      const existing = seenSig.get(sig);
+      if (existing) {
+        if (!existing.evidence_location_ids.includes(locId)) {
+          existing.evidence_location_ids.push(locId);
+        }
+        continue;
+      }
+
       const minConf = Math.min(
         lenFact.confidence,
         fromFact?.confidence ?? 1,
         toFact?.confidence ?? 1
       );
-      findings.push({
+      const cand: ValidatorFindingCandidate = {
         title: `TCS row stated length (${stated} m) differs from chainage span (${computed} m)`,
         description: `For ${ent.identifier || ent.kind} (${ent.display_start_chainage} to ${ent.display_end_chainage}), the stated length (${stated} m) differs from To minus From (${computed} m) by ${diff} m; officer verification is required.`,
         chainage_start_m: ent.start_chainage_m,
@@ -85,7 +118,9 @@ export function validateRA01(ctx: ValidationContext, rule: RuleDefinition): Vali
         length_delta_m: diff,
         suggested_action:
           'Verify whether the chainage bounds or the stated row length in the TCS Schedule contains a transcription/arithmetic discrepancy.',
-      });
+      };
+      seenSig.set(sig, cand);
+      findings.push(cand);
     }
   }
 
@@ -124,65 +159,99 @@ export function validateRA01(ctx: ValidationContext, rule: RuleDefinition): Vali
 
 export function validateRA02(ctx: ValidationContext, rule: RuleDefinition): ValidatorOutput {
   const tol = Number(rule.tolerance?.metres ?? 0);
-  const mainline = ctx.entities
+  const hasDedicatedTcs = ctx.documents.some((d) => d.document_type === 'tcs_schedule');
+  const mainlineAll = ctx.entities
     .filter(
       (e) =>
-        e.document_type === 'tcs_schedule' &&
+        (hasDedicatedTcs ? e.document_type === 'tcs_schedule' : isEmbeddedReportTcsEntity(e)) &&
         e.kind === 'section' &&
         e.start_chainage_m !== null &&
         e.end_chainage_m !== null
-    )
-    .sort((a, b) => a.start_chainage_m! - b.start_chainage_m! || a.end_chainage_m! - b.end_chainage_m!);
+    );
 
-  if (mainline.length < 2) {
+  // Group rows by (document_id, table_id) so multiple summary/chapter TCS tables in a single report don't collide
+  const byTable = new Map<string, ValidationContext['entities']>();
+  for (const ent of mainlineAll) {
+    const key = hasDedicatedTcs ? ent.document_id || 'tcs' : getEntityTableGroupKey(ent);
+    const arr = byTable.get(key) || [];
+    arr.push(ent);
+    byTable.set(key, arr);
+  }
+
+  const validTables = Array.from(byTable.values())
+    .map((rows) =>
+      [...rows].sort(
+        (a, b) => a.start_chainage_m! - b.start_chainage_m! || a.end_chainage_m! - b.end_chainage_m!
+      )
+    )
+    .filter((rows) => rows.length >= 2);
+
+  if (validTables.length === 0) {
     return {
       rule_id: rule.id,
       outcome: 'insufficient_evidence',
-      details: { reason: 'At least two TCS mainline rows are required to verify chainage continuity.', row_count: mainline.length },
+      details: { reason: 'At least two TCS mainline rows are required to verify chainage continuity.', row_count: mainlineAll.length },
       evidence_location_ids: [],
       findings: [],
     };
   }
 
   const findings: ValidatorFindingCandidate[] = [];
-  for (let i = 1; i < mainline.length; i++) {
-    const prev = mainline[i - 1];
-    const curr = mainline[i];
-    const gap = curr.start_chainage_m! - prev.end_chainage_m!;
-    if (Math.abs(gap) > tol) {
-      const prevLoc = prev.facts[0]?.source_location_id;
-      const currLoc = curr.facts[0]?.source_location_id;
-      const locs = [prevLoc, currLoc].filter(Boolean) as string[];
-      const isGap = gap > 0;
-      const minConf = Math.min(prev.match_confidence, curr.match_confidence);
+  const seenGapSig = new Map<string, ValidatorFindingCandidate>();
+  let totalTransitions = 0;
 
-      findings.push({
-        title: isGap
-          ? `TCS mainline chainage gap of ${gap} m detected between ${prev.display_end_chainage} and ${curr.display_start_chainage}`
-          : `TCS mainline chainage overlap of ${Math.abs(gap)} m detected between ${prev.display_end_chainage} and ${curr.display_start_chainage}`,
-        description: `Consecutive mainline TCS rows do not abut cleanly: preceding row ends at ${prev.display_end_chainage} while following row starts at ${curr.display_start_chainage} (${isGap ? 'gap' : 'overlap'} of ${Math.abs(gap)} m).`,
-        chainage_start_m: Math.min(prev.end_chainage_m!, curr.start_chainage_m!),
-        chainage_end_m: Math.max(prev.end_chainage_m!, curr.start_chainage_m!),
-        compared_values: {
-          source_a: {
-            tcs_number: prev.identifier,
-            from_chainage: prev.display_start_chainage,
-            to_chainage: prev.display_end_chainage,
+  for (const mainline of validTables) {
+    for (let i = 1; i < mainline.length; i++) {
+      totalTransitions += 1;
+      const prev = mainline[i - 1];
+      const curr = mainline[i];
+      const gap = curr.start_chainage_m! - prev.end_chainage_m!;
+      if (Math.abs(gap) > tol) {
+        const prevLoc = prev.facts[0]?.source_location_id;
+        const currLoc = curr.facts[0]?.source_location_id;
+        const locs = [prevLoc, currLoc].filter(Boolean) as string[];
+        const sig = `${prev.end_chainage_m}:${curr.start_chainage_m}`;
+        const existing = seenGapSig.get(sig);
+        if (existing) {
+          for (const l of locs) {
+            if (!existing.evidence_location_ids.includes(l)) existing.evidence_location_ids.push(l);
+          }
+          continue;
+        }
+
+        const isGap = gap > 0;
+        const minConf = Math.min(prev.match_confidence, curr.match_confidence);
+
+        const cand: ValidatorFindingCandidate = {
+          title: isGap
+            ? `TCS mainline chainage gap of ${gap} m detected between ${prev.display_end_chainage} and ${curr.display_start_chainage}`
+            : `TCS mainline chainage overlap of ${Math.abs(gap)} m detected between ${prev.display_end_chainage} and ${curr.display_start_chainage}`,
+          description: `Consecutive mainline TCS rows do not abut cleanly: preceding row ends at ${prev.display_end_chainage} while following row starts at ${curr.display_start_chainage} (${isGap ? 'gap' : 'overlap'} of ${Math.abs(gap)} m).`,
+          chainage_start_m: Math.min(prev.end_chainage_m!, curr.start_chainage_m!),
+          chainage_end_m: Math.max(prev.end_chainage_m!, curr.start_chainage_m!),
+          compared_values: {
+            source_a: {
+              tcs_number: prev.identifier,
+              from_chainage: prev.display_start_chainage,
+              to_chainage: prev.display_end_chainage,
+            },
+            source_b: {
+              tcs_number: curr.identifier,
+              from_chainage: curr.display_start_chainage,
+              to_chainage: curr.display_end_chainage,
+            },
+            delta: { discontinuity_m: gap, type: isGap ? 'gap' : 'overlap' },
           },
-          source_b: {
-            tcs_number: curr.identifier,
-            from_chainage: curr.display_start_chainage,
-            to_chainage: curr.display_end_chainage,
-          },
-          delta: { discontinuity_m: gap, type: isGap ? 'gap' : 'overlap' },
-        },
-        evidence_location_ids: locs,
-        entity_ids: [prev.id, curr.id],
-        min_confidence: minConf,
-        length_delta_m: Math.abs(gap),
-        suggested_action:
-          'Verify whether an intermediate TCS segment was omitted, duplicated, or mis-indexed between these consecutive rows.',
-      });
+          evidence_location_ids: locs,
+          entity_ids: [prev.id, curr.id],
+          min_confidence: minConf,
+          length_delta_m: Math.abs(gap),
+          suggested_action:
+            'Verify whether an intermediate TCS segment was omitted, duplicated, or mis-indexed between these consecutive rows.',
+        };
+        seenGapSig.set(sig, cand);
+        findings.push(cand);
+      }
     }
   }
 
@@ -190,7 +259,7 @@ export function validateRA02(ctx: ValidationContext, rule: RuleDefinition): Vali
     return {
       rule_id: rule.id,
       outcome: 'potential_discrepancy',
-      details: { checked_transitions: mainline.length - 1, discontinuities: findings.length },
+      details: { checked_transitions: totalTransitions, discontinuities: findings.length },
       evidence_location_ids: findings.flatMap((f) => f.evidence_location_ids),
       findings,
     };
@@ -199,8 +268,8 @@ export function validateRA02(ctx: ValidationContext, rule: RuleDefinition): Vali
   return {
     rule_id: rule.id,
     outcome: 'consistent',
-    details: { checked_rows: mainline.length, transitions_verified: mainline.length - 1 },
-    evidence_location_ids: mainline.slice(0, 3).map((m) => m.facts[0]?.source_location_id).filter(Boolean) as string[],
+    details: { checked_rows: mainlineAll.length, transitions_verified: totalTransitions },
+    evidence_location_ids: validTables[0].slice(0, 3).map((m) => m.facts[0]?.source_location_id).filter(Boolean) as string[],
     findings: [],
   };
 }
@@ -217,15 +286,28 @@ export function validateRA03(ctx: ValidationContext, rule: RuleDefinition): Vali
     };
   }
 
-  const mainline = ctx.entities
-    .filter(
-      (e) =>
-        e.document_type === 'tcs_schedule' &&
-        e.kind === 'section' &&
-        e.start_chainage_m !== null &&
-        e.end_chainage_m !== null
-    )
-    .sort((a, b) => a.start_chainage_m! - b.start_chainage_m!);
+  const hasDedicatedTcs = ctx.documents.some((d) => d.document_type === 'tcs_schedule');
+  const candidateRows = ctx.entities.filter(
+    (e) =>
+      (hasDedicatedTcs ? e.document_type === 'tcs_schedule' : isEmbeddedReportTcsEntity(e)) &&
+      e.kind === 'section' &&
+      e.start_chainage_m !== null &&
+      e.end_chainage_m !== null
+  );
+
+  let mainline = [...candidateRows].sort((a, b) => a.start_chainage_m! - b.start_chainage_m!);
+  if (!hasDedicatedTcs && candidateRows.length > 0) {
+    // Select the richest embedded TCS table group in the report to avoid blending repeated tables
+    const byTable = new Map<string, ValidationContext['entities']>();
+    for (const ent of candidateRows) {
+      const k = getEntityTableGroupKey(ent);
+      const arr = byTable.get(k) || [];
+      arr.push(ent);
+      byTable.set(k, arr);
+    }
+    const sortedGroups = Array.from(byTable.values()).sort((a, b) => b.length - a.length);
+    mainline = [...sortedGroups[0]].sort((a, b) => a.start_chainage_m! - b.start_chainage_m!);
+  }
 
   if (mainline.length === 0) {
     return {

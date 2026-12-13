@@ -1,10 +1,11 @@
 pack_id: nh753b
 pack_version: "1.1.0"
 title: "NH-753B DPR Deterministic Assurance Rule Pack"
-description: "Deterministic rule pack covering Categories A-E: TCS Arithmetic, Schedule B Cross-Reconciliation, BOQ/Workbook Arithmetic, Completeness & Cross-Reference Checks, and Clause-Linked Technical Verification."
+description: "Deterministic rule pack covering Categories A-F: TCS Arithmetic, Schedule B Cross-Reconciliation, BOQ/Workbook & Cost Summary Arithmetic, Completeness & Cross-Reference Checks, Clause-Linked Technical Verification, and DPR Internal Consistency."
 files:
   - schedule_tcs.yaml
   - schedule_b.yaml
   - workbook.yaml
   - completeness_crossref.yaml
   - technical_clauses.yaml
+  - report_assurance.yaml

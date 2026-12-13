@@ -9,16 +9,21 @@ interface ChainageStripProps {
 }
 
 export function ChainageStrip({ startM, endM, findings, onSelectFinding }: ChainageStripProps) {
-  const spanStart = startM ?? 116670;
-  const spanEnd = endM ?? 172900;
-  const span = Math.max(1, spanEnd - spanStart);
-
   const linearFindings = findings.filter(
     (f) => f.chainage_start_m !== null && f.chainage_end_m !== null
   );
   const nonLinearFindings = findings.filter(
     (f) => f.chainage_start_m === null || f.chainage_end_m === null
   );
+
+  const findingMins = linearFindings.map((f) => f.chainage_start_m!);
+  const findingMaxs = linearFindings.map((f) => f.chainage_end_m!);
+  const fallbackStart = findingMins.length > 0 ? Math.min(...findingMins) : 0;
+  const fallbackEnd = findingMaxs.length > 0 ? Math.max(...findingMaxs) : 10000;
+
+  const spanStart = startM ?? fallbackStart;
+  const spanEnd = endM ?? (fallbackEnd > spanStart ? fallbackEnd : spanStart + 10000);
+  const span = Math.max(1, spanEnd - spanStart);
 
   return (
     <div className="bg-[#101F32] border border-[#20334A] rounded-md p-5 space-y-3">

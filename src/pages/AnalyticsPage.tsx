@@ -86,8 +86,26 @@ export function AnalyticsPage({
     api.getNeedsHuman(project.id).then(setNeedsHuman).catch(() => {});
   }, [project.id]);
 
-  const startM = project.start_chainage_m ?? 116670;
-  const endM = project.end_chainage_m ?? 172900;
+  const inferredBounds = useMemo(() => {
+    const starts: number[] = [];
+    const ends: number[] = [];
+    for (const ent of entities) {
+      if (ent.chainage_start_m !== null) starts.push(ent.chainage_start_m);
+      if (ent.chainage_end_m !== null) ends.push(ent.chainage_end_m);
+    }
+    for (const f of findings) {
+      if (f.chainage_start_m !== null) starts.push(f.chainage_start_m);
+      if (f.chainage_end_m !== null) ends.push(f.chainage_end_m);
+    }
+    const minS = starts.length > 0 ? Math.min(...starts) : 0;
+    const maxE = ends.length > 0 ? Math.max(...ends) : minS + 10000;
+    const s = project.start_chainage_m ?? minS;
+    const e = project.end_chainage_m ?? (maxE > s ? maxE : s + 10000);
+    return { startM: s, endM: e > s ? e : s + 10000 };
+  }, [project.start_chainage_m, project.end_chainage_m, entities, findings]);
+
+  const startM = inferredBounds.startM;
+  const endM = inferredBounds.endM;
 
   // Chart 01 — Severity Distribution
   const severityData = useMemo(() => buildSeverityDistribution(findings), [findings]);

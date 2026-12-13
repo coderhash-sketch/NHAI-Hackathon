@@ -14,12 +14,16 @@ export function createRunsRouter(db: DatabaseSync): Router {
   router.post('/projects/:projectId/runs', auth, async (req: AuthedRequest, res, next) => {
     try {
       requireProjectAccess(db, req.params.projectId, req.user!, 'start_processing');
-      const { rule_pack } = (req.body || {}) as { rule_pack?: string };
+      const { rule_pack, force_reparse } = (req.body || {}) as {
+        rule_pack?: string;
+        force_reparse?: boolean;
+      };
 
       const run = await runProjectPipeline(db, {
         projectId: req.params.projectId,
         actorUserId: req.user!.id,
         rulePackName: rule_pack || 'nh753b',
+        forceReparse: Boolean(force_reparse),
       });
 
       res.status(201).json({

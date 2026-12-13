@@ -197,6 +197,11 @@ export const api = {
       body: JSON.stringify(body),
     }),
   getProject: (projectId: string) => apiFetch<ProjectSummary>(`/projects/${projectId}`),
+  clearSyntheticDocuments: (projectId: string) =>
+    apiFetch<{ removed_documents: number; remaining_documents: number }>(
+      `/projects/${projectId}/clear-synthetic`,
+      { method: 'POST' }
+    ),
 
   listDocuments: (projectId: string) =>
     apiFetch<{ documents: DocumentItem[]; warnings: string[] }>(`/projects/${projectId}/documents`),

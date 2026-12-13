@@ -86,7 +86,7 @@ function MediaAssetCard({ asset }: { asset: InfrastructureMediaAsset }) {
   );
 }
 
-export function CorridorMotionShowcase() {
+export function CorridorMotionShowcase({ projectCode }: { projectCode?: string }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [playing, setPlaying] = useState(!prefersReducedMotion());
@@ -229,7 +229,7 @@ export function CorridorMotionShowcase() {
         <div className="absolute inset-x-0 bottom-0 p-4 bg-gradient-to-t from-[#07111F]/95 via-[#07111F]/55 to-transparent flex flex-wrap items-end justify-between gap-3">
           <div>
             <div className="text-[11px] font-mono text-[#16C7E8]">
-              NH-753B Corridor Visualization · Illustrative Media Feed
+              {projectCode || 'Highway'} Corridor Visualization · Illustrative Media Feed
             </div>
             <div className="text-xs text-[#EAF2F8] mt-0.5">
               Grade-separated trumpet interchange, divided six-lane carriageway &amp; approach ramps
@@ -244,7 +244,7 @@ export function CorridorMotionShowcase() {
   );
 }
 
-export function InfrastructureGallery() {
+export function InfrastructureGallery({ projectCode }: { projectCode?: string }) {
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const categories = [
     'All',
@@ -292,7 +292,7 @@ export function InfrastructureGallery() {
         </div>
       </div>
 
-      <CorridorMotionShowcase />
+      <CorridorMotionShowcase projectCode={projectCode} />
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {items.map((asset) => (
