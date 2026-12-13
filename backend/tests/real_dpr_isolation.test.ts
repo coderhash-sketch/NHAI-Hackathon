@@ -181,6 +181,18 @@ describe('Real Highway DPR Isolation, Inference & Report Assurance', () => {
       }
       expect(f.title).not.toContain('NH-753B');
     }
+
+    const ruleResultsRes = await fetch(`${baseUrl}/api/v1/projects/${createdProj.id}/rule-results`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    expect(ruleResultsRes.status).toBe(200);
+    const rrJson = (await ruleResultsRes.json()) as {
+      run_id: string | null;
+      rule_results: Array<{ rule_id: string; outcome: string }>;
+    };
+    expect(rrJson.run_id).toBeTruthy();
+    expect(rrJson.rule_results.some((r) => r.rule_id === 'R-F01' && r.outcome === 'potential_discrepancy')).toBe(true);
+    expect(rrJson.rule_results.some((r) => r.rule_id === 'R-F02' && r.outcome === 'potential_discrepancy')).toBe(true);
   });
 
   it('produces zero false-positive discrepancies for a clean consistent DPR Main Report', async () => {

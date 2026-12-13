@@ -58,6 +58,8 @@ type NavTab =
 export default function App() {
   const [showLanding, setShowLanding] = useState(true);
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [manualSignOut, setManualSignOut] = useState(false);
+  const [authBootstrapping, setAuthBootstrapping] = useState(true);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
   const [activeProject, setActiveProject] = useState<ProjectSummary | null>(null);
@@ -121,6 +123,30 @@ export default function App() {
     [loadProjectData]
   );
 
+  const ensureOpenSession = useCallback(async () => {
+    setAuthBootstrapping(true);
+    try {
+      const status = await api.authStatus();
+      if (status.demo_mode) {
+        const res = await api.enterDemo('admin');
+        setAuthToken(res.access_token);
+        setUser(res.user);
+      }
+    } catch {
+      // Fallback to manual login view if backend unreachable or demo_mode disabled
+    } finally {
+      setAuthBootstrapping(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (user || manualSignOut) {
+      setAuthBootstrapping(false);
+      return;
+    }
+    void ensureOpenSession();
+  }, [user, manualSignOut, ensureOpenSession]);
+
   useEffect(() => {
     if (!user) return;
     void refreshAll();
@@ -152,6 +178,7 @@ export default function App() {
   }
 
   function handleLogout() {
+    setManualSignOut(true);
     setAuthToken(null);
     setUser(null);
     setProjects([]);
@@ -160,20 +187,36 @@ export default function App() {
     setTab('overview');
   }
 
+  function enterWorkspace(initialTab: NavTab) {
+    setManualSignOut(false);
+    setTab(initialTab);
+    setShowLanding(false);
+    if (!user) {
+      void ensureOpenSession();
+    }
+  }
+
   if (showLanding) {
     return (
       <LandingPage
-        onOpenWorkspace={() => {
-          setShowLanding(false);
-        }}
+        onOpenWorkspace={() => enterWorkspace('overview')}
+        onOpenUpload={() => enterWorkspace('upload')}
       />
     );
   }
 
   if (!user) {
+    if (authBootstrapping && !manualSignOut) {
+      return (
+        <div className="min-h-screen bg-[#07111F] text-[#EAF2F8] flex items-center justify-center p-6 text-xs font-mono text-[#16C7E8]">
+          Initializing MargDrishti DPR Workspace...
+        </div>
+      );
+    }
     return (
       <LoginPage
         onAuthenticated={(u) => {
+          setManualSignOut(false);
           setUser(u);
           setTab('overview');
         }}
@@ -518,12 +561,18 @@ export default function App() {
               {tab === 'needs_human' && activeProject && (
                 <NeedsHumanPage
                   projectId={activeProject.id}
+                  runId={activeProject.latest_run?.id}
                   user={user}
                   onRefresh={refreshAll}
                 />
               )}
 
-              {tab === 'rules' && <RulesPage />}
+              {tab === 'rules' && (
+                <RulesPage
+                  projectId={activeProject?.id}
+                  runId={activeProject?.latest_run?.id}
+                />
+              )}
 
               {tab === 'analytics' && activeProject && (
                 <AnalyticsPage
@@ -543,10 +592,20 @@ export default function App() {
               )}
 
               {tab === 'reports' && activeProject && (
-                <ReportsEvalPage project={activeProject} findings={findings} user={user} />
+                <ReportsEvalPage
+                  project={activeProject}
+                  documents={documents}
+                  findings={findings}
+                  user={user}
+                />
               )}
 
-              {tab === 'audit' && activeProject && <AuditLogPage projectId={activeProject.id} />}
+              {tab === 'audit' && activeProject && (
+                <AuditLogPage
+                  projectId={activeProject.id}
+                  refreshKey={`${activeProject.latest_run?.id || ''}:${activeProject.updated_at}:${documents.length}:${findings.length}`}
+                />
+              )}
 
               {tab === 'settings' && (
                 <SettingsPage

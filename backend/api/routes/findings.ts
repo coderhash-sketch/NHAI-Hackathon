@@ -6,6 +6,7 @@ import {
   listNeedsHumanQueue,
   listProjectEntities,
   listProjectFindings,
+  listProjectRuleResults,
 } from '../../services/findings.ts';
 import { resolveAmbiguousEntityLink, verifyNeedsHumanRuleResult } from '../../services/review.ts';
 import { requireAuth, requireProjectAccess, type AuthedRequest } from '../middleware/auth.ts';
@@ -61,6 +62,20 @@ export function createFindingsRouter(db: DatabaseSync): Router {
         typeof req.query.run_id === 'string' ? req.query.run_id : undefined
       );
       res.json(queue);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/projects/:projectId/rule-results', auth, (req: AuthedRequest, res, next) => {
+    try {
+      requireProjectAccess(db, req.params.projectId, req.user!, 'view_findings');
+      const results = listProjectRuleResults(
+        db,
+        req.params.projectId,
+        typeof req.query.run_id === 'string' ? req.query.run_id : undefined
+      );
+      res.json(results);
     } catch (err) {
       next(err);
     }

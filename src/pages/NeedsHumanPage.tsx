@@ -5,11 +5,12 @@ import type { AuthUser, NeedsHumanResponse } from '../lib/types';
 
 interface NeedsHumanPageProps {
   projectId: string;
+  runId?: string | null;
   user: AuthUser;
   onRefresh: () => Promise<void>;
 }
 
-export function NeedsHumanPage({ projectId, user, onRefresh }: NeedsHumanPageProps) {
+export function NeedsHumanPage({ projectId, runId, user, onRefresh }: NeedsHumanPageProps) {
   const [data, setData] = useState<NeedsHumanResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -32,7 +33,7 @@ export function NeedsHumanPage({ projectId, user, onRefresh }: NeedsHumanPagePro
 
   useEffect(() => {
     void load();
-  }, [projectId]);
+  }, [projectId, runId]);
 
   async function handleVerifyRule(resultId: string) {
     const note = (notes[resultId] || '').trim();

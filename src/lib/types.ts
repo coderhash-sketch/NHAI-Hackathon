@@ -326,6 +326,26 @@ export interface RulePackResponse {
   }>;
 }
 
+export interface ProjectRuleResultItem {
+  id: string;
+  run_id: string;
+  rule_id: string;
+  outcome:
+    | 'consistent'
+    | 'potential_discrepancy'
+    | 'not_applicable'
+    | 'insufficient_evidence'
+    | 'manual_verification_required';
+  details: Record<string, unknown>;
+  evidence_location_ids: string[];
+  created_at: string;
+}
+
+export interface ProjectRuleResultsResponse {
+  run_id: string | null;
+  rule_results: ProjectRuleResultItem[];
+}
+
 export interface CompletenessSlot {
   document_type: string;
   label: string;

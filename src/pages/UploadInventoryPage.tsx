@@ -13,9 +13,10 @@ import {
   FolderOpen,
   FolderPlus,
   Trash2,
+  Download,
+  Loader2,
 } from 'lucide-react';
-import { api, ApiError } from '../lib/api';
-import { GoogleDriveImporter } from '../components/evidence/GoogleDriveImporter';
+import { api, apiFetchBlob, ApiError } from '../lib/api';
 import { formatDocType, formatFileSize, formatTimestamp } from '../lib/format';
 import type {
   AuthUser,
@@ -193,6 +194,17 @@ export function UploadInventoryPage({
   const [versionComp, setVersionComp] = useState<VersionComparisonResult | null>(null);
   const [baselineVer, setBaselineVer] = useState('');
   const [targetVer, setTargetVer] = useState('');
+  const [pipelineStage, setPipelineStage] = useState<
+    null | 'workspace' | 'uploading' | 'rules' | 'syncing' | 'done'
+  >(null);
+  const [lastCompletedSummary, setLastCompletedSummary] = useState<{
+    projectId: string;
+    fileCount: number;
+    runId?: string;
+    findingsCount?: number;
+    needsHumanCount?: number;
+  } | null>(null);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
 
   const canUpload = user.role === 'admin' || user.role === 'analyst';
 
@@ -210,19 +222,23 @@ export function UploadInventoryPage({
     }
   }, [canUpload, activeSubTab]);
 
-  async function loadPanels() {
-    if (!project?.id) return;
+  async function loadPanels(projectIdOverride?: string) {
+    const pid = projectIdOverride || project?.id;
+    if (!pid) return;
+    const isSwitchingProject = Boolean(projectIdOverride && projectIdOverride !== project?.id);
+    const reqBase = isSwitchingProject ? undefined : baselineVer || undefined;
+    const reqTarget = isSwitchingProject ? undefined : targetVer || undefined;
     try {
       const [comp, diag, vcomp] = await Promise.all([
-        api.getCompleteness(project.id),
-        api.getDiagnostics(project.id),
-        api.compareVersions(project.id, baselineVer || undefined, targetVer || undefined),
+        api.getCompleteness(pid),
+        api.getDiagnostics(pid),
+        api.compareVersions(pid, reqBase, reqTarget),
       ]);
       setCompleteness(comp);
       setDiagnostics(diag);
       setVersionComp(vcomp);
-      if (!baselineVer && vcomp.baseline_version) setBaselineVer(vcomp.baseline_version);
-      if (!targetVer && vcomp.target_version) setTargetVer(vcomp.target_version);
+      if (isSwitchingProject || !baselineVer) setBaselineVer(vcomp.baseline_version || '');
+      if (isSwitchingProject || !targetVer) setTargetVer(vcomp.target_version || '');
     } catch {
       // Panels gracefully reflect error on explicit refresh
     }
@@ -230,7 +246,7 @@ export function UploadInventoryPage({
 
   useEffect(() => {
     void loadPanels();
-  }, [project.id, documents.length]);
+  }, [project.id, project.latest_run?.id, project.updated_at, documents.length]);
 
   async function handleCompareVersions(base: string, target: string) {
     setBaselineVer(base);
@@ -277,6 +293,8 @@ export function UploadInventoryPage({
     setError(null);
     setBanner(null);
     setUploadReport([]);
+    setLastCompletedSummary(null);
+    setPipelineStage('workspace');
 
     const allResults: Array<{
       status: string;
@@ -290,6 +308,7 @@ export function UploadInventoryPage({
 
     try {
       const targetProjectId = await resolveTargetProjectIdForUpload(files);
+      setPipelineStage('uploading');
 
       for (let i = 0; i < files.length; i += CHUNK_SIZE) {
         const chunk = files.slice(i, i + CHUNK_SIZE);
@@ -324,28 +343,46 @@ export function UploadInventoryPage({
       const dupCount = allResults.filter((r) => r.status === 'duplicate_warning').length;
       const rejectedCount = allResults.filter((r) => r.status === 'rejected').length;
 
+      setPipelineStage('syncing');
       await onRefresh(targetProjectId);
-      await loadPanels();
+      await loadPanels(targetProjectId);
 
       if (autoRunPipeline && uploadedCount + dupCount > 0) {
-        setUploadProgress('Running 6-stage deterministic DPR validation pipeline...');
+        setUploadProgress('Parsing documents, resolving entities & running deterministic rules...');
+        setPipelineStage('rules');
         setRunning(true);
         try {
-          await api.startRun(targetProjectId);
+          const runRes = await api.startRun(targetProjectId);
+          setPipelineStage('syncing');
+          setUploadProgress('Synchronizing Worklist, Analytics, Needs Human, Rules & Reports...');
           await onRefresh(targetProjectId);
-          onNavigate('worklist');
+          await loadPanels(targetProjectId);
+          setPipelineStage('done');
+          const counts = runRes.run?.summary?.counts;
+          setLastCompletedSummary({
+            projectId: targetProjectId,
+            fileCount: uploadedCount + dupCount,
+            runId: runRes.run_id,
+            findingsCount: counts?.findings ?? 0,
+            needsHumanCount: counts?.needs_human ?? 0,
+          });
+          setBanner(
+            `Pipeline completed for ${uploadedCount + dupCount} file(s): ${counts?.findings ?? 0} discrepancy finding(s) and ${counts?.needs_human ?? 0} human-review item(s) updated across all workspace sections.`
+          );
           return;
         } finally {
           setRunning(false);
         }
       }
 
+      setPipelineStage(null);
       setBanner(
         `Scanned ${files.length} file(s): ${uploadedCount} inventoried${
           dupCount ? `, ${dupCount} duplicate(s)` : ''
         }${rejectedCount ? `, ${rejectedCount} skipped/rejected` : ''}.`
       );
     } catch (err) {
+      setPipelineStage(null);
       if (allResults.length > 0) {
         setUploadReport(allResults);
       }
@@ -398,14 +435,57 @@ export function UploadInventoryPage({
   async function handleStartProcessing() {
     setRunning(true);
     setError(null);
+    setPipelineStage('rules');
     try {
-      await api.startRun(project.id);
+      const runRes = await api.startRun(project.id);
+      setPipelineStage('syncing');
       await onRefresh(project.id);
-      onNavigate('worklist');
+      await loadPanels(project.id);
+      setPipelineStage('done');
+      const counts = runRes.run?.summary?.counts;
+      setLastCompletedSummary({
+        projectId: project.id,
+        fileCount: documents.length,
+        runId: runRes.run_id,
+        findingsCount: counts?.findings ?? 0,
+        needsHumanCount: counts?.needs_human ?? 0,
+      });
+      setBanner(
+        `Pipeline completed: ${counts?.findings ?? 0} discrepancy finding(s) and ${counts?.needs_human ?? 0} human-review item(s) updated across all workspace sections.`
+      );
     } catch (err) {
+      setPipelineStage(null);
       setError(err instanceof Error ? err.message : 'Processing failed.');
     } finally {
       setRunning(false);
+    }
+  }
+
+  async function handleQuickDownloadPdf() {
+    const pid = lastCompletedSummary?.projectId || project.id;
+    const rid = lastCompletedSummary?.runId || project.latest_run?.id;
+    if (!pid) return;
+    setDownloadingPdf(true);
+    setError(null);
+    try {
+      const created = await api.createExport(pid, {
+        run_id: rid,
+        format: 'pdf',
+        include_needs_human: true,
+      });
+      const blob = await apiFetchBlob(`/exports/${created.export_id}`);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = created.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to generate PDF report.');
+    } finally {
+      setDownloadingPdf(false);
     }
   }
 
@@ -676,24 +756,88 @@ export function UploadInventoryPage({
             </div>
           )}
 
-          <GoogleDriveImporter
-            projectId={project.id}
-            versionTag={versionTag}
-            canUpload={canUpload}
-            resolveTargetProjectId={resolveTargetProjectIdForUpload}
-            onImported={async (results, targetProjectId) => {
-              setUploadReport(results);
-              setBanner(`Imported ${results.filter((r) => r.status === 'uploaded').length} file(s) from Google Drive into inventory.`);
-              await onRefresh(targetProjectId);
-              await loadPanels();
-            }}
-            onImportAndProcess={async (results, targetProjectId) => {
-              setUploadReport(results);
-              await api.startRun(targetProjectId);
-              await onRefresh(targetProjectId);
-              onNavigate('worklist');
-            }}
-          />
+          {pipelineStage && (
+            <div className="bg-[#0B1525] border border-[#16C7E8]/40 rounded-md p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 font-semibold text-[#EAF2F8]">
+                  {pipelineStage === 'done' ? (
+                    <CheckCircle2 className="w-4 h-4 text-[#14B8A6]" />
+                  ) : (
+                    <Loader2 className="w-4 h-4 text-[#16C7E8] animate-spin" />
+                  )}
+                  <span>
+                    {pipelineStage === 'done'
+                      ? 'Complete Validation Pipeline Finished — All Sections Synchronized'
+                      : uploadProgress || 'Executing DPR Ingestion & Deterministic Validation Pipeline...'}
+                  </span>
+                </div>
+                {lastCompletedSummary && pipelineStage === 'done' && (
+                  <button
+                    type="button"
+                    disabled={downloadingPdf}
+                    onClick={() => void handleQuickDownloadPdf()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#14B8A6] text-[#07111F] font-semibold rounded hover:bg-[#2DD4BF] disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {downloadingPdf ? 'Preparing PDF...' : 'Download Full PDF Report'}
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px] font-mono">
+                {[
+                  { key: 'workspace', label: '01. Workspace' },
+                  { key: 'uploading', label: '02. Upload & Hash' },
+                  { key: 'rules', label: '03. Parse & Rules' },
+                  { key: 'syncing', label: '04. Sync Sections' },
+                  { key: 'done', label: '05. Reports Ready' },
+                ].map((step, idx) => {
+                  const order = ['workspace', 'uploading', 'rules', 'syncing', 'done'];
+                  const currentIdx = order.indexOf(pipelineStage);
+                  const completed = currentIdx > idx || pipelineStage === 'done';
+                  const active = currentIdx === idx && pipelineStage !== 'done';
+                  return (
+                    <div
+                      key={step.key}
+                      className={`px-2.5 py-1.5 rounded border ${
+                        completed
+                          ? 'bg-[#14B8A6]/15 border-[#14B8A6]/50 text-[#14B8A6]'
+                          : active
+                            ? 'bg-[#16C7E8]/15 border-[#16C7E8] text-[#16C7E8]'
+                            : 'bg-[#07111F] border-[#162C46] text-[#91A4B7]'
+                      }`}
+                    >
+                      {step.label}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {pipelineStage === 'done' && (
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                  <span className="text-[#91A4B7] mr-1">Jump to updated sections:</span>
+                  {[
+                    { id: 'worklist', label: 'Worklist Findings' },
+                    { id: 'reports', label: 'Reports & Eval' },
+                    { id: 'analytics', label: 'Analytics' },
+                    { id: 'needs_human', label: 'Needs Human' },
+                    { id: 'rules', label: 'Rules & Coverage' },
+                    { id: 'projects', label: 'Projects' },
+                    { id: 'audit', label: 'Audit Log' },
+                  ].map((dest) => (
+                    <button
+                      key={dest.id}
+                      type="button"
+                      onClick={() => onNavigate(dest.id)}
+                      className="px-2.5 py-1 bg-[#101F32] border border-[#24446B] text-[#EAF2F8] rounded hover:border-[#16C7E8] text-[11px] font-medium"
+                    >
+                      {dest.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {uploadReport.length > 0 && (
             <div className="bg-[#101F32] border border-[#20334A] rounded-md p-4 space-y-2">

@@ -39,6 +39,7 @@ import type {
   FindingItem,
   NeedsHumanResponse,
   ProjectEntityItem,
+  ProjectRuleResultItem,
   ProjectSummary,
   RulePackResponse,
 } from '../lib/types';
@@ -76,6 +77,7 @@ export function AnalyticsPage({
 }: AnalyticsPageProps) {
   const [rulePack, setRulePack] = useState<RulePackResponse | null>(null);
   const [needsHuman, setNeedsHuman] = useState<NeedsHumanResponse | null>(null);
+  const [ruleResults, setRuleResults] = useState<ProjectRuleResultItem[]>([]);
 
   useEffect(() => {
     api.listRules().then(setRulePack).catch(() => {});
@@ -84,7 +86,11 @@ export function AnalyticsPage({
   useEffect(() => {
     if (!project.id) return;
     api.getNeedsHuman(project.id).then(setNeedsHuman).catch(() => {});
-  }, [project.id]);
+    api
+      .getProjectRuleResults(project.id, project.latest_run?.id)
+      .then((res) => setRuleResults(res.rule_results || []))
+      .catch(() => setRuleResults([]));
+  }, [project.id, project.latest_run?.id]);
 
   const inferredBounds = useMemo(() => {
     const starts: number[] = [];
@@ -545,12 +551,23 @@ export function AnalyticsPage({
                 <th className="py-2.5 px-3">Rule ID</th>
                 <th className="py-2.5 px-3">Check Title</th>
                 <th className="py-2.5 px-3">Applies To</th>
+                <th className="py-2.5 px-3">Latest Run Outcome</th>
                 <th className="py-2.5 px-3 text-right">Discrepancies in Run</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#13263E]">
               {rulesList.map((rule) => {
                 const count = findings.filter((f) => f.rule_id === rule.id).length;
+                const rr = ruleResults.find((item) => item.rule_id === rule.id);
+                const outcome = rr?.outcome;
+                const outcomeColor =
+                  outcome === 'potential_discrepancy'
+                    ? 'text-[#F59E0B]'
+                    : outcome === 'consistent'
+                      ? 'text-[#14B8A6]'
+                      : outcome === 'insufficient_evidence' || outcome === 'manual_verification_required'
+                        ? 'text-[#FCD34D]'
+                        : 'text-[#91A4B7]';
                 return (
                   <tr key={rule.id} className="hover:bg-[#12243A]/60">
                     <td className="py-2.5 px-3 font-mono font-semibold text-[#16C7E8] whitespace-nowrap">
@@ -559,6 +576,9 @@ export function AnalyticsPage({
                     <td className="py-2.5 px-3 text-[#EAF2F8]">{rule.title}</td>
                     <td className="py-2.5 px-3 font-mono text-[#91A4B7]">
                       {rule.applies_to.join(', ')}
+                    </td>
+                    <td className={`py-2.5 px-3 font-mono text-[11px] ${outcomeColor}`}>
+                      {outcome ? outcome.replace(/_/g, ' ') : 'not run'}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#EAF2F8]">
                       {count}

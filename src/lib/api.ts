@@ -9,6 +9,7 @@ import type {
   ProjectCompletenessReport,
   ProjectDiagnosticsReport,
   ProjectEntityItem,
+  ProjectRuleResultsResponse,
   ProjectSummary,
   RealDataClassification,
   ReviewDecisionType,
@@ -329,6 +330,10 @@ export const api = {
 
   getNeedsHuman: (projectId: string) =>
     apiFetch<NeedsHumanResponse>(`/projects/${projectId}/needs-human`),
+  getProjectRuleResults: (projectId: string, runId?: string) =>
+    apiFetch<ProjectRuleResultsResponse>(
+      `/projects/${projectId}/rule-results${runId ? `?run_id=${encodeURIComponent(runId)}` : ''}`
+    ),
   listEntities: (projectId: string) =>
     apiFetch<{ entities: ProjectEntityItem[] }>(`/projects/${projectId}/entities`),
   verifyRuleResult: (

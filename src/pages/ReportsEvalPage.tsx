@@ -1,9 +1,17 @@
 import { useEffect, useState } from 'react';
-import { Download, PlayCircle, AlertCircle, History, FileSpreadsheet } from 'lucide-react';
+import { Download, PlayCircle, AlertCircle, History, FileSpreadsheet, FileText } from 'lucide-react';
 import { api, apiFetchBlob } from '../lib/api';
-import { formatRealDataClassification, formatReviewStatus, formatTimestamp } from '../lib/format';
+import {
+  formatChainageDisplay,
+  formatDocType,
+  formatFileSize,
+  formatRealDataClassification,
+  formatReviewStatus,
+  formatTimestamp,
+} from '../lib/format';
 import type {
   AuthUser,
+  DocumentItem,
   EvaluationHistoryItem,
   EvaluationState,
   FindingItem,
@@ -12,11 +20,17 @@ import type {
 
 interface ReportsEvalPageProps {
   project: ProjectSummary;
+  documents?: DocumentItem[];
   findings: FindingItem[];
   user: AuthUser;
 }
 
-export function ReportsEvalPage({ project, findings, user }: ReportsEvalPageProps) {
+export function ReportsEvalPage({
+  project,
+  documents = [],
+  findings,
+  user,
+}: ReportsEvalPageProps) {
   const [evalState, setEvalState] = useState<EvaluationState | null>(null);
   const [history, setHistory] = useState<EvaluationHistoryItem[]>([]);
   const [runningEval, setRunningEval] = useState(false);
@@ -41,7 +55,7 @@ export function ReportsEvalPage({ project, findings, user }: ReportsEvalPageProp
 
   useEffect(() => {
     void loadEvalData();
-  }, [project.id]);
+  }, [project.id, project.latest_run?.id]);
 
   async function handleExport(format: 'pdf' | 'csv' | 'json') {
     setExporting(format);
@@ -208,6 +222,71 @@ export function ReportsEvalPage({ project, findings, user }: ReportsEvalPageProp
             ))}
           </div>
         </div>
+      </div>
+
+      {/* Active DPR Package & Generated Documents Summary */}
+      <div className="bg-[#101F32] border border-[#20334A] rounded-md overflow-hidden">
+        <div className="px-4 py-3 border-b border-[#162C46] flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-semibold text-[#EAF2F8]">
+              Generated DPR Package &amp; Document Report Summary — {project.name} ({project.project_code})
+            </h3>
+            <p className="text-[11px] text-[#91A4B7] mt-0.5 font-mono">
+              Corridor: {project.highway_name || '—'} · Ch. {formatChainageDisplay(project.start_chainage_m)}–
+              {formatChainageDisplay(project.end_chainage_m)} · {documents.length} doc(s) · {project.counts.facts} extracted fact(s) ·{' '}
+              {findings.length} finding(s) · {project.counts.needs_human} needs-human item(s)
+            </p>
+          </div>
+          <span className="text-[11px] font-mono text-[#14B8A6]">
+            {project.latest_run ? `Run ${project.latest_run.status}` : 'Awaiting run'}
+          </span>
+        </div>
+
+        {documents.length === 0 ? (
+          <div className="p-4 text-xs text-[#91A4B7]">
+            No DPR documents uploaded for this project yet.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-[#07111F] border-b border-[#162C46] text-[#91A4B7]">
+                  <th className="py-2 px-3">Uploaded Document</th>
+                  <th className="py-2 px-3">Class</th>
+                  <th className="py-2 px-3 text-right">Pages / Sheets</th>
+                  <th className="py-2 px-3 text-right">Size</th>
+                  <th className="py-2 px-3">Parse Status</th>
+                  <th className="py-2 px-3">SHA-256</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#13263E]">
+                {documents.map((doc) => (
+                  <tr key={doc.id} className="hover:bg-[#12243A]/60">
+                    <td className="py-2 px-3 text-[#EAF2F8] font-medium flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5 text-[#16C7E8] shrink-0" />
+                      <span className="truncate max-w-[280px]" title={doc.filename}>
+                        {doc.filename}
+                      </span>
+                    </td>
+                    <td className="py-2 px-3 text-[#C2D1DF]">{formatDocType(doc.document_type)}</td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums text-[#EAF2F8]">
+                      {doc.page_count !== null
+                        ? `${doc.page_count} pp`
+                        : doc.sheet_count !== null
+                          ? `${doc.sheet_count} sh`
+                          : '—'}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums text-[#91A4B7]">
+                      {formatFileSize(doc.file_size_bytes)}
+                    </td>
+                    <td className="py-2 px-3 font-mono text-[#14B8A6]">{doc.parse_status}</td>
+                    <td className="py-2 px-3 font-mono text-[#91A4B7]">sha:{doc.sha256_suffix}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Blind Error-Injection & Extraction Accuracy Evaluation */}

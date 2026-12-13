@@ -435,3 +435,39 @@ export function listProjectEntities(db: DatabaseSync, projectId: string) {
     })),
   };
 }
+
+export function listProjectRuleResults(
+  db: DatabaseSync,
+  projectId: string,
+  requestedRunId?: string
+) {
+  const runId = resolveActiveRunId(db, projectId, requestedRunId);
+  if (!runId) {
+    return { run_id: null, rule_results: [] };
+  }
+
+  const rows = db
+    .prepare(
+      `
+      SELECT rr.id, rr.run_id, rr.rule_id, rr.outcome, rr.details_json, rr.evidence_location_ids, rr.created_at
+      FROM rule_results rr
+      WHERE rr.run_id = ?
+      ORDER BY rr.rule_id ASC, rr.created_at ASC
+    `
+    )
+    .all(runId) as Array<Record<string, unknown>>;
+
+  return {
+    run_id: runId,
+    rule_results: rows.map((rr) => ({
+      id: String(rr.id),
+      run_id: String(rr.run_id),
+      rule_id: String(rr.rule_id),
+      outcome: String(rr.outcome),
+      details: JSON.parse(String(rr.details_json || '{}')) as Record<string, unknown>,
+      evidence_location_ids: JSON.parse(String(rr.evidence_location_ids || '[]')) as string[],
+      created_at: String(rr.created_at),
+    })),
+  };
+}
+

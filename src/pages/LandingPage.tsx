@@ -1,5 +1,5 @@
 import { lazy, Suspense, useRef, useState } from 'react';
-import { ArrowRight, Compass, ShieldCheck, Layers, GitCompare, UserCheck } from 'lucide-react';
+import { ArrowRight, Compass, ShieldCheck, Layers, GitCompare, UserCheck, Upload } from 'lucide-react';
 import { LoadingFallback } from '../components/3d/LoadingFallback';
 import type { CameraPreset } from '../components/3d/CameraControls';
 import { DigitalTwinPage } from './DigitalTwinPage';
@@ -11,6 +11,7 @@ const LazyLandingHeroCanvas = lazy(() =>
 
 interface LandingPageProps {
   onOpenWorkspace: () => void;
+  onOpenUpload?: () => void;
 }
 
 const CAPABILITY_ITEMS = [
@@ -20,7 +21,7 @@ const CAPABILITY_ITEMS = [
   { label: 'Human Review Enabled', icon: UserCheck },
 ];
 
-export function LandingPage({ onOpenWorkspace }: LandingPageProps) {
+export function LandingPage({ onOpenWorkspace, onOpenUpload }: LandingPageProps) {
   const explorerRef = useRef<HTMLDivElement | null>(null);
   const [inspectMode, setInspectMode] = useState(false);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>({
@@ -121,19 +122,27 @@ export function LandingPage({ onOpenWorkspace }: LandingPageProps) {
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 type="button"
-                onClick={onOpenWorkspace}
+                onClick={onOpenUpload || onOpenWorkspace}
                 className="inline-flex items-center gap-2 px-5 py-3 bg-[#16C7E8] text-[#07111F] text-sm font-semibold rounded hover:bg-[#38D4F0] transition-colors whitespace-nowrap shrink-0"
               >
-                Open Project Workspace
+                <Upload className="w-4 h-4" />
+                Upload DPR Files / Folder
                 <ArrowRight className="w-4 h-4" />
               </button>
               <button
                 type="button"
-                onClick={scrollToExplorer}
+                onClick={onOpenWorkspace}
                 className="inline-flex items-center gap-2 px-5 py-3 bg-[#101F32]/95 border border-[#24446B] text-[#EAF2F8] text-sm font-medium rounded hover:border-[#16C7E8] transition-colors whitespace-nowrap shrink-0"
               >
+                Open Project Workspace
+              </button>
+              <button
+                type="button"
+                onClick={scrollToExplorer}
+                className="inline-flex items-center gap-2 px-4 py-3 bg-[#0B1525]/90 border border-[#20334A] text-[#C2D1DF] text-sm font-medium rounded hover:border-[#14B8A6] transition-colors whitespace-nowrap shrink-0"
+              >
                 <Layers className="w-4 h-4 text-[#14B8A6]" />
-                Explore Infrastructure Intelligence
+                3D Explorer
               </button>
             </div>
           </div>
